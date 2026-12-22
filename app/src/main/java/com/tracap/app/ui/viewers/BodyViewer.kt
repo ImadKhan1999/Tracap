@@ -33,7 +33,9 @@ fun BodyViewer(contentType: String?, body: ByteArray?, modifier: Modifier = Modi
     val kind = remember(contentType, body) { BodyFormat.classify(contentType, body) }
     when (kind) {
         BodyFormat.Kind.IMAGE -> AsyncImage(
-            model = body, contentDescription = "image body", modifier = modifier.fillMaxWidth(),
+            model = java.nio.ByteBuffer.wrap(body),
+            contentDescription = "image body",
+            modifier = modifier.fillMaxWidth(),
         )
         BodyFormat.Kind.JSON -> MonoBlock(Pretty.json(body.toString(Charsets.UTF_8)), modifier)
         BodyFormat.Kind.XML -> MonoBlock(Pretty.xml(body.toString(Charsets.UTF_8)), modifier)
