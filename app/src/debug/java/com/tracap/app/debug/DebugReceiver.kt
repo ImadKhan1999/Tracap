@@ -54,25 +54,10 @@ class DebugReceiver : BroadcastReceiver() {
             connection.sslSocketFactory = context.socketFactory
             connection.connectTimeout = 8_000
             connection.readTimeout = 8_000
-            Log.i(TAG, "$MARKER provider=${context.provider?.name} result=${connection.responseCode}")
+            Log.i(TAG, "$MARKER result=${connection.responseCode}")
             connection.disconnect()
         } catch (e: Exception) {
             Log.i(TAG, "$MARKER error=${e.javaClass.simpleName}:${e.message}")
-        }
-        // Does the same URL succeed if we also route through the stock platform provider explicitly?
-        try {
-            val f = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-            f.init(null as KeyStore?)
-            val ctx = SSLContext.getInstance("TLS", "AndroidOpenSSL")
-            ctx.init(null, f.trustManagers, null)
-            val c = URL(url).openConnection() as HttpsURLConnection
-            c.sslSocketFactory = ctx.socketFactory
-            c.connectTimeout = 8_000
-            c.readTimeout = 8_000
-            Log.i(TAG, "TRACAP_SYSTRUST2 provider=${ctx.provider?.name} result=${c.responseCode}")
-            c.disconnect()
-        } catch (e: Exception) {
-            Log.i(TAG, "TRACAP_SYSTRUST2 error=${e.javaClass.simpleName}:${e.message}")
         }
     }
 

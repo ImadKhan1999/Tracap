@@ -181,8 +181,8 @@ adb reverse tcp:$SYSPORT tcp:$SYSPORT > /dev/null
 sleep 1
 
 start_app() { adb shell am force-stop $PKG; adb shell am start -n $PKG/.MainActivity > /dev/null; sleep 2; }
-# Run a root command without aborting the script, logging its exit code.
-run_root() { if adb shell "$1"; then echo "--- diag rc=0: $1"; else echo "--- diag rc=$?: $1"; fi; }
+# Run a root command without aborting the script; report only failures.
+run_root() { adb shell "$1" || echo "  (rc=$? on: $1)"; }
 # Probe the running app (default trust) via the debug receiver.
 probe_running() {
   adb logcat -c
@@ -190,11 +190,7 @@ probe_running() {
     --es url "https://localhost:$SYSPORT/" > /dev/null
   for _ in $(seq 12); do
     line=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -oE 'TRACAP_SYSTRUST [^$]*' | tail -1)
-    if [ -n "$line" ]; then
-      alt=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_SYSTRUST2.*' | tail -1)
-      [ -n "$alt" ] && echo "--- diag: $alt" >&2
-      echo "$line"; return
-    fi
+    [ -n "$line" ] && { echo "$line"; return; }
     sleep 1
   done
   echo "TRACAP_SYSTRUST timeout"
@@ -206,20 +202,15 @@ echo "default trust before install: $before"
 case "$before" in *result=200*) fail "system store already trusted Tracap before install; test is meaningless" ;; esac
 
 # Install: bind-mount a merged trust store over the live one, in the global namespace and in every
-# zygote namespace, so apps forked afterwards trust the CA. Target is the Conscrypt APEX on 14+,
-# /system on 7-13. Mirrors SystemCaInstaller.installDirect (pinned by SystemCaInstallerTest).
+# zygote namespace, so apps forked afterwards trust the CA. On 14+ the live store is the Conscrypt
+# APEX, but apps still resolve some lookups through /system, so both are mounted. This is the exact
+# recipe SystemCaInstaller.installDirect runs (pinned command-for-command by SystemCaInstallerTest).
 WORK=/data/local/tmp/tracap-cacerts
-if [ "$SDK" -ge 34 ]; then target=/apex/com.android.conscrypt/cacerts; else target=/system/etc/security/cacerts; fi
-# Mount over /system always, and the Conscrypt APEX too on 14+ (it is what apps read there).
 paths=/system/etc/security/cacerts
 [ "$SDK" -ge 34 ] && paths="$paths /apex/com.android.conscrypt/cacerts"
 adb push "$OUT/ca-store.crt" "/data/local/tmp/$caname" > /dev/null
-adb logcat -c
-# Build a merged trust store (existing system CAs + Tracap) labelled system_file, then bind it over
-# each store path in the global namespace and every zygote namespace, so apps forked afterwards see it.
 run_root "mkdir -p $WORK"
-run_root "cp -rf /apex/com.android.conscrypt/cacerts/. $WORK"
-run_root "cp -rf /system/etc/security/cacerts/. $WORK"
+for p in $paths; do run_root "cp -rf $p/. $WORK"; done
 run_root "cp -f /data/local/tmp/$caname $WORK/$caname"
 run_root "chmod 644 $WORK/$caname"
 run_root "chown 0:0 $WORK/$caname"
@@ -231,28 +222,17 @@ for p in $paths; do
     adb shell "nsenter --mount=/proc/$z/ns/mnt -- mount --bind $WORK $p" 2> /dev/null || true
   done
 done
-echo "--- diag: enforce=$(adb shell getenforce 2>/dev/null | tr -d '\r') sdk=$SDK zygotes='$zygs' paths='$paths'"
 
 start_app
-apid=$(adb shell pidof $PKG 2> /dev/null | tr -d '\r' | awk '{print $1}')
-echo "--- diag: app pid=$apid cert-in-app-ns=$(adb shell "nsenter --mount=/proc/$apid/ns/mnt -- ls $target 2> /dev/null" | tr -d '\r' | grep -c "^$caname")"
-# Decisive: can the app's OWN uid/SELinux domain read the CA file through the mount?
-echo "--- diag: app can read cert: $(adb shell "run-as $PKG cat $target/$caname > /dev/null 2>&1 && echo yes || echo no" | tr -d '\r')"
-echo "--- diag: file ctx $(adb shell "ls -Z $target/$caname 2>/dev/null" | tr -d '\r')"
-adb logcat -c
-adb shell am broadcast -a com.tracap.app.debug.TRUST_DUMP -n $PKG/.debug.DebugReceiver > /dev/null
-for _ in $(seq 8); do d=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_TRUSTDUMP.*' | tail -1); [ -n "$d" ] && break; sleep 1; done
-echo "--- diag: $d"
-# Pure cert-path check (no sockets): does the live store anchor a Tracap leaf, and does the chain
-# anchor at all under a CA-only store? Separates a store-lookup failure from a socket/probe one.
+# Pure cert-path proof (no sockets): does the live platform store anchor a Tracap-signed leaf?
 adb push "$OUT/leaf.crt" /data/local/tmp/tracap-leaf.crt > /dev/null
 adb push "$OUT/ca-store.crt" /data/local/tmp/tracap-ca.crt > /dev/null
+adb logcat -c
 adb shell am broadcast -a com.tracap.app.debug.TRUST_VERIFY -n $PKG/.debug.DebugReceiver \
   --es leaf /data/local/tmp/tracap-leaf.crt --es ca /data/local/tmp/tracap-ca.crt > /dev/null
 for _ in $(seq 8); do v=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_VERIFY.*' | tail -1); [ -n "$v" ] && break; sleep 1; done
-echo "--- diag: $v"
+echo "cert-path check: $v"
 after=$(probe_running)
-adb logcat -d 2> /dev/null | grep -iE "avc: .*denied.*(cacert|$caname)|denied.*tracap" | tr -d '\r' | sed 's/^/--- diag avc: /' | head -6 || true
 echo "default trust after install: $after"
 kill $tlssrv 2> /dev/null || true
 adb reverse --remove "tcp:$SYSPORT" > /dev/null 2>&1 || true
@@ -272,7 +252,7 @@ case "$after" in
     fi
     ;;
 esac
-adb shell "umount $target" 2> /dev/null || true
+for p in $paths; do adb shell "umount $p" 2> /dev/null || true; done
 
 echo "== A newer release is offered, downloaded and handed to the installer"
 size=$(stat -c %s "$APK")
