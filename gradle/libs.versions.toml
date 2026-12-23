@@ -14,7 +14,6 @@ coroutines = "1.9.0"
 bouncycastle = "1.78.1"
 rhino = "1.7.14"
 json = "20240303"
-datastore = "1.1.1"
 coil = "2.7.0"
 junit = "4.13.2"
 androidxJunit = "1.2.1"
@@ -46,7 +45,6 @@ bouncycastle-prov = { group = "org.bouncycastle", name = "bcprov-jdk18on", versi
 bouncycastle-tls = { group = "org.bouncycastle", name = "bctls-jdk18on", version.ref = "bouncycastle" }
 rhino = { group = "org.mozilla", name = "rhino", version.ref = "rhino" }
 json = { group = "org.json", name = "json", version.ref = "json" }
-androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 androidx-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxJunit" }
