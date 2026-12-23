@@ -118,7 +118,7 @@ class HttpProxyHandler(
             secure.startHandshake()
         } catch (e: SSLException) {
             policy.onRejected(target.app, target.host)
-            reportRejected(target)
+            reportRejected(target, e)
             return
         } catch (_: IOException) {
             return
@@ -126,10 +126,11 @@ class HttpProxyHandler(
         serveHttp(secure, target, secure = true)
     }
 
-    private suspend fun reportRejected(target: Target) = sink.report(
+    private suspend fun reportRejected(target: Target, cause: Exception? = null) = sink.report(
         entry(target, "https", "CONNECT", "", Protocol.TCP).copy(
             state = TrafficState.FAILED,
-            statusMessage = "App rejected the Tracap certificate; its traffic will pass through undecrypted",
+            statusMessage = "App rejected the Tracap certificate; its traffic will pass through undecrypted" +
+                cause?.message?.let { " ($it)" }.orEmpty(),
         ),
     )
 
@@ -149,7 +150,7 @@ class HttpProxyHandler(
                 } catch (e: IOException) {
                     if (served == 0 && secure && e is SSLException) {
                         policy.onRejected(target.app, target.host)
-                        reportRejected(target)
+                        reportRejected(target, e)
                     }
                     return
                 }
