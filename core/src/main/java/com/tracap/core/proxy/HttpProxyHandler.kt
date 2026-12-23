@@ -10,6 +10,7 @@ import com.tracap.data.model.Protocol
 import com.tracap.data.model.TrafficEntry
 import com.tracap.data.model.TrafficState
 import kotlinx.coroutines.CancellationException
+import org.bouncycastle.tls.TlsException
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -20,6 +21,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.SequenceInputStream
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
@@ -114,17 +116,15 @@ class HttpProxyHandler(
     private suspend fun serveTls(client: Socket, target: Target) {
         client.soTimeout = HANDSHAKE_TIMEOUT_MS
         val secure = tls.serverSocketFor(target.host, client)
-        val started = System.nanoTime()
         try {
             secure.startHandshake()
-        } catch (e: SSLException) {
-            policy.onRejected(target.app, target.host)
-            reportRejected(target, e)
+        } catch (_: SocketTimeoutException) {
             return
         } catch (e: IOException) {
-            // A client that resets the connection instead of sending a proper TLS alert.
-            val heldMs = (System.nanoTime() - started) / 1_000_000
-            if (policy.onUnused(target.app, target.host, heldMs)) reportRejected(target, e)
+            // Usually a TLS alert, but some clients just drop the connection.
+            if (isTlsFailure(e)) policy.onRejected(target.app, target.host)
+            else if (!policy.onUnused(target.app, target.host, heldMs = 0)) return
+            reportRejected(target, e)
             return
         }
         serveHttp(secure, target, secure = true)
@@ -152,7 +152,7 @@ class HttpProxyHandler(
                 val head = next ?: try {
                     HttpWire.readHead(input)
                 } catch (e: IOException) {
-                    if (served == 0 && secure && e is SSLException) {
+                    if (served == 0 && secure && isTlsFailure(e)) {
                         policy.onRejected(target.app, target.host)
                         reportRejected(target, e)
                     }
@@ -558,6 +558,9 @@ class HttpProxyHandler(
         appPackage = target.app,
         remoteAddress = target.address ?: target.host,
     )
+
+    /** The bundled TLS library reports alerts with its own exception type. */
+    private fun isTlsFailure(e: IOException) = e is SSLException || e is TlsException
 
     private fun statusOf(head: HttpHead): Int =
         head.startLine.split(' ').getOrNull(1)?.toIntOrNull() ?: throw IOException("Not an HTTP response")

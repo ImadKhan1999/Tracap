@@ -35,6 +35,8 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.junit.runners.Parameterized
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -54,7 +56,13 @@ import javax.net.ssl.TrustManagerFactory
 import kotlin.concurrent.thread
 
 /** Drives the proxy with real sockets, standing in for the VPN by filling the flow table. */
-class ProxyTest {
+@RunWith(Parameterized::class)
+class ProxyTest(private val bundledTls: Boolean) {
+    companion object {
+        @JvmStatic @Parameterized.Parameters(name = "bundledTls={0}")
+        fun libraries() = listOf(false, true)
+    }
+
     @get:Rule val folder = TemporaryFolder()
 
     private val captured = LinkedBlockingQueue<TrafficEntry>()
@@ -75,7 +83,9 @@ class ProxyTest {
             AccessControl(), rewrite, ScriptEngine(), BreakpointEngine(), MockEngine(), MapLocal(), MapRemote(),
             TriggerEngine(), CookieManager(),
         )
-        val tls = TlsInterceptor(appCa, trusting(serverCa).socketFactory)
+        val tls = TlsInterceptor(
+            appCa, trusting(serverCa).socketFactory, if (bundledTls) TlsInterceptor.bundledProvider() else null,
+        )
         proxy = ProxyServer({ executor ->
             HttpProxyHandler(
                 flows, tls, ProxyChain(), NetworkThrottler(), pipeline, CaptureSink { captured.add(it) }, policy, executor,
@@ -221,24 +231,6 @@ class ProxyTest {
         assertEquals("https://secure.test:$port/login", entry.url)
         assertEquals("user", String(entry.requestBody!!))
         assertTrue(requests.single().endsWith("user"))
-    }
-
-    @Test fun `the bundled tls library can serve a client`() {
-        val tls = TlsInterceptor(appCa, serverProvider = TlsInterceptor.bundledProvider())
-        val listener = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).also { servers += it }
-        thread(isDaemon = true) {
-            val s = tls.serverSocketFor("old.test", listener.accept())
-            s.startHandshake()
-            readMessage(s.inputStream)
-            s.outputStream.write(ok("bundled"))
-            s.close()
-        }
-        val client = trusting(appCa).socketFactory.createSocket("127.0.0.1", listener.localPort) as SSLSocket
-        client.sslParameters = client.sslParameters.apply {
-            serverNames = listOf(SNIHostName("old.test"))
-        }
-        client.outputStream.write("GET / HTTP/1.1\r\n\r\n".toByteArray())
-        assertTrue(readMessage(client.inputStream)!!.endsWith("bundled"))
     }
 
     @Test fun `a client that rejects our certificate gets the real one next time`() {
