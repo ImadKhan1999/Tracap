@@ -194,24 +194,30 @@ case "$before" in *result=200*) fail "system store already trusted Tracap before
 # Install: bind-mount a merged trust store over the live one, in the global namespace and in every
 # zygote namespace, so apps forked afterwards trust the CA. Target is the Conscrypt APEX on 14+,
 # /system on 7-13. Mirrors SystemCaInstaller.installDirect (pinned by SystemCaInstallerTest).
-if [ "$SDK" -ge 34 ]; then target=/apex/com.android.conscrypt/cacerts; else target=/system/etc/security/cacerts; fi
-if [ "$SDK" -ge 30 ]; then ctx=system_security_cacerts_file; else ctx=system_file; fi
 WORK=/data/local/tmp/tracap-cacerts
+if [ "$SDK" -ge 34 ]; then target=/apex/com.android.conscrypt/cacerts; else target=/system/etc/security/cacerts; fi
+# Mount over /system always, and the Conscrypt APEX too on 14+ (it is what apps read there).
+paths=/system/etc/security/cacerts
+[ "$SDK" -ge 34 ] && paths="$paths /apex/com.android.conscrypt/cacerts"
 adb push "$OUT/ca.crt" "/data/local/tmp/$caname" > /dev/null
 adb logcat -c
+# Build a merged trust store (existing system CAs + Tracap) labelled system_file, then bind it over
+# each store path in the global namespace and every zygote namespace, so apps forked afterwards see it.
 run_root "mkdir -p $WORK"
-run_root "cp -rf $target/. $WORK"
+run_root "cp -rf /apex/com.android.conscrypt/cacerts/. $WORK"
+run_root "cp -rf /system/etc/security/cacerts/. $WORK"
 run_root "cp -f /data/local/tmp/$caname $WORK/$caname"
 run_root "chmod 644 $WORK/$caname"
 run_root "chown 0:0 $WORK/$caname"
-run_root "chcon -R u:object_r:$ctx:s0 $WORK"
-run_root "mount --bind $WORK $target"
-for z in $(adb shell pgrep -f zygote 2> /dev/null | tr -d '\r'); do
-  rc=$(adb shell "nsenter --mount=/proc/$z/ns/mnt -- mount --bind $WORK $target > /dev/null 2>&1; echo \$?" | tr -d '\r')
-  nsseen=$(adb shell "nsenter --mount=/proc/$z/ns/mnt -- ls $target 2> /dev/null" | tr -d '\r' | grep -c "^$caname")
-  echo "--- diag zygote $z: nsenter-mount rc=$rc cert-in-ns=$nsseen"
+run_root "chcon -R u:object_r:system_file:s0 $WORK"
+zygs=$(adb shell pgrep -f zygote 2> /dev/null | tr -d '\r')
+for p in $paths; do
+  run_root "mount --bind $WORK $p"
+  for z in $zygs; do
+    adb shell "nsenter --mount=/proc/$z/ns/mnt -- mount --bind $WORK $p" 2> /dev/null || true
+  done
 done
-echo "--- diag: enforce=$(adb shell getenforce 2>/dev/null | tr -d '\r') sdk=$SDK ctx=$ctx target=$target"
+echo "--- diag: enforce=$(adb shell getenforce 2>/dev/null | tr -d '\r') sdk=$SDK zygotes='$zygs' paths='$paths'"
 
 start_app
 apid=$(adb shell pidof $PKG 2> /dev/null | tr -d '\r' | awk '{print $1}')
