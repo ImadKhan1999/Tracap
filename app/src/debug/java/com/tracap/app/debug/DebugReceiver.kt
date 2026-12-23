@@ -7,6 +7,7 @@ import android.util.Log
 import java.net.URL
 import java.security.KeyStore
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
@@ -38,7 +39,15 @@ class DebugReceiver : BroadcastReceiver() {
     private fun httpsCheck(url: String?) {
         if (url == null) return
         try {
+            // Trust exactly the current system CA store, as a freshly launched app would build it.
+            // (SSLContext.getDefault() is a process-wide singleton and can cache an older store,
+            // so we build the trust fresh rather than reuse it.)
+            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            factory.init(null as KeyStore?)
+            val context = SSLContext.getInstance("TLS")
+            context.init(null, factory.trustManagers, null)
             val connection = URL(url).openConnection() as HttpsURLConnection
+            connection.sslSocketFactory = context.socketFactory
             connection.connectTimeout = 8_000
             connection.readTimeout = 8_000
             Log.i(TAG, "$MARKER result=${connection.responseCode}")
