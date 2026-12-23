@@ -33,6 +33,9 @@ import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import com.tracap.app.BuildConfig
+import com.tracap.app.ui.brand.ImadLabsMark
+import com.tracap.app.ui.brand.openImadLabsTelegram
 import com.tracap.app.ui.navigation.Routes
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -143,8 +146,17 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
             item { NavRow("Highlight rules") { navController.navigate(Routes.HIGHLIGHT) } }
             item { NavRow("Sessions") { navController.navigate(Routes.SESSIONS) } }
             item { HorizontalDivider(Modifier.padding(vertical = 12.dp)) }
-            item { Text("Tracap · HTTP traffic capture & debugging", style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(bottom = 24.dp)) }
+            item { SectionTitle("About") }
+            item {
+                Card(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ImadLabsMark()
+                        Text("Tracap ${BuildConfig.VERSION_NAME}, made by ImadLabs", style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = viewModel::checkForUpdates) { Text("Check for updates") }
+                        OutlinedButton(onClick = { openImadLabsTelegram(context) }) { Text("Join ImadLabs on Telegram") }
+                    }
+                }
+            }
         }
     }
 }

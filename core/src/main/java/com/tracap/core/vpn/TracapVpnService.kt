@@ -264,7 +264,7 @@ class TracapVpnService : VpnService() {
         return builder
             .setContentTitle("Tracap is capturing traffic")
             .setContentText("Tap to open")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setSmallIcon(com.tracap.core.R.drawable.ic_stat_capture)
             .setContentIntent(pending)
             .setOngoing(true)
             .build()

@@ -3,6 +3,7 @@ package com.tracap.app.ui.screens.settings
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.tracap.app.update.Updater
 import com.tracap.core.cert.CertificateManager
 import com.tracap.core.proxy.ProxyChain
 import com.tracap.core.root.OperationLog
@@ -26,6 +27,7 @@ class SettingsViewModel @Inject constructor(
     private val rootManager: RootManager,
     private val proxyChain: ProxyChain,
     private val vpnManager: VpnManager,
+    private val updater: Updater,
 ) : ViewModel() {
 
     val rootStatus: StateFlow<RootDetector.RootStatus> = rootManager.status
@@ -40,6 +42,8 @@ class SettingsViewModel @Inject constructor(
 
     private val _certMessage = MutableStateFlow<String?>(null)
     val certMessage: StateFlow<String?> = _certMessage
+
+    fun checkForUpdates() = updater.check(manual = true)
 
     init { viewModelScope.launch { rootManager.refreshStatus() } }
 

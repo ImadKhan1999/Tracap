@@ -36,6 +36,15 @@ tap() {
   fail "no UI element matching '$1'"
 }
 
+wait_for_text() {
+  for _ in $(seq 30); do
+    adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+    if adb shell cat /sdcard/ui.xml 2> /dev/null | grep "$1" > /dev/null; then return; fi
+    sleep 1
+  done
+  fail "'$1' did not appear"
+}
+
 wait_for_vpn() {
   for _ in $(seq 20); do
     if adb shell ip addr show tun0 2> /dev/null | grep -q 10.111.222.1; then sleep 2; return; fi
@@ -138,6 +147,29 @@ tap "Stop capture"
 sleep 3
 fetch http://example.com/
 
+echo "== A newer release is offered, downloaded and handed to the installer"
+size=$(stat -c %s "$APK")
+cp "$APK" "$OUT/update.apk"
+echo "{\"tag_name\":\"v99.0.0\",\"body\":\"Test release\",\"assets\":[{\"name\":\"update.apk\",\"size\":$size,\"browser_download_url\":\"http://10.0.2.2:8099/update.apk\"}]}" > "$OUT/latest.json"
+python3 -m http.server 8099 --directory "$OUT" > /dev/null 2>&1 &
+server=$!
+adb shell appops set $PKG REQUEST_INSTALL_PACKAGES allow || true
+adb shell am force-stop $PKG
+adb shell am start -W -n $PKG/.MainActivity --es updateUrl http://10.0.2.2:8099/latest.json
+wait_for_text "Tracap 99.0.0 is out"
+adb exec-out screencap -p > "$OUT/update.png"
+tap "Update now"
+installer=
+for _ in $(seq 30); do
+  if adb shell dumpsys activity activities | grep -iE "resumed.*packageinstaller" > /dev/null; then installer=yes; break; fi
+  sleep 1
+done
+adb exec-out screencap -p > "$OUT/installer.png"
+kill $server
+rm "$OUT/update.apk"
+[ -n "$installer" ] || fail "the system installer did not open"
+
 adb logcat -d > "$OUT/logcat.txt"
 if grep -E "FATAL EXCEPTION" -A 12 "$OUT/logcat.txt" | grep -q "$PKG"; then fail "the app crashed"; fi
+for f in home traffic settings update installer; do echo "PNG $f"; base64 -w 4000 "$OUT/$f.png"; echo ENDPNG; done # DIAG
 echo "PASS"

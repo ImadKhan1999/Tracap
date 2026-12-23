@@ -21,8 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list 2>/dev/null | grep -E 'system-images;android-3[5-9].*x86_64|platforms;android-3[6-9]' || true
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with:
@@ -49,8 +47,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # From the oldest supported Android version to a recent one.
-        api-level: [24, 26, 28, 30, 34]
+        # Android 7 to 16; Android 17 is added below on an image with 16 KB memory pages.
+        api-level: ["24", "26", "28", "29", "30", "31", "33", "34", "35", "36"]
+        target: [default]
+        include:
+          - api-level: "37.0"
+            target: google_apis_ps16k
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -65,6 +67,7 @@ jobs:
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api-level }}
+          target: ${{ matrix.target }}
           arch: x86_64
           disable-animations: true
           script: .github/scripts/emulator-smoke-test.sh apks/debug/app-debug.apk smoke
