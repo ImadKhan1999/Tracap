@@ -162,7 +162,10 @@ openssl pkcs12 -in "$OUT/sys-ca.p12" -nodes -passin pass:tracap-local -legacy -o
 rm "$OUT/sys-ca.p12"
 openssl x509 -in "$OUT/ca-full.pem" -out "$OUT/ca-store.crt"
 echo "--- diag ca match: store=$(openssl x509 -in "$OUT/ca-store.crt" -noout -modulus | md5sum | cut -c1-8) earlier=$(openssl x509 -in "$OUT/ca.crt" -noout -modulus | md5sum | cut -c1-8)"
-caname=$(openssl x509 -in "$OUT/ca-store.crt" -noout -subject_hash_old)
+# Android's TrustedCertificateStore.findIssuer looks up anchors by file name "<subject_hash_old>.0"
+# (getAcceptedIssuers enumerates every file, which is why a missing ".0" still shows up in a dump
+# but never anchors a chain). SystemCaInstaller.androidCaFileName() appends ".0" for the same reason.
+caname="$(openssl x509 -in "$OUT/ca-store.crt" -noout -subject_hash_old).0"
 # A leaf for localhost signed by that same Tracap CA, served from the host and reached over adb reverse.
 openssl req -new -newkey rsa:2048 -nodes -keyout "$OUT/leaf.key" -subj "/CN=localhost" -out "$OUT/leaf.csr" 2> /dev/null
 openssl x509 -req -in "$OUT/leaf.csr" -CA "$OUT/ca-store.crt" -CAkey "$OUT/ca-full.pem" -CAcreateserial -days 2 \
