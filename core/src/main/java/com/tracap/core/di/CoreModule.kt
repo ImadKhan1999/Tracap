@@ -1,6 +1,7 @@
 package com.tracap.core.di
 
 import android.content.Context
+import android.os.Build
 import com.tracap.core.capture.PersistingCaptureSink
 import com.tracap.core.cert.CertificateManager
 import com.tracap.core.net.FlowTable
@@ -40,7 +41,11 @@ object CoreModule {
 
     @Provides @Singleton
     fun provideTlsInterceptor(certManager: CertificateManager): TlsInterceptor =
-        TlsInterceptor(certManager)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            TlsInterceptor(certManager, serverProvider = TlsInterceptor.bundledProvider())
+        } else {
+            TlsInterceptor(certManager)
+        }
 
     @Provides @Singleton
     fun provideProxyChain(): ProxyChain = ProxyChain()

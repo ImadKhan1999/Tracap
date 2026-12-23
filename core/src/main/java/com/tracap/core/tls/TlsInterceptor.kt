@@ -2,8 +2,12 @@ package com.tracap.core.tls
 
 import com.tracap.core.cert.CertificateManager
 import com.tracap.data.model.TlsInfo
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+import org.bouncycastle.tls.crypto.impl.jcajce.JcaTlsCryptoProvider
 import java.net.Socket
 import java.security.KeyStore
+import java.security.Provider
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.KeyManagerFactory
@@ -20,11 +24,20 @@ import javax.net.ssl.SSLSocketFactory
 class TlsInterceptor(
     private val certManager: CertificateManager,
     private val upstreamFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+    private val serverProvider: Provider? = null,
 ) {
     private val serverContexts = ConcurrentHashMap<String, SSLContext>()
 
 
     companion object {
+        /**
+         * TLS implemented by the bundled BouncyCastle instead of the operating system. Android 7's
+         * own library fails every handshake when it acts as a server.
+         */
+        fun bundledProvider(): Provider = BouncyCastleJsseProvider(
+            false, JcaTlsCryptoProvider().setProvider(BouncyCastleProvider()),
+        )
+
         private val PROTOCOLS = arrayOf("TLSv1.3", "TLSv1.2")
     }
 
@@ -46,9 +59,11 @@ class TlsInterceptor(
                 arrayOf<X509Certificate>(leaf.certificate, certManager.caCertificate),
             )
         }
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        val kmf = if (serverProvider != null) KeyManagerFactory.getInstance("PKIX", serverProvider)
+        else KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         kmf.init(keyStore, CharArray(0))
-        val ctx = SSLContext.getInstance("TLS")
+        val ctx = if (serverProvider != null) SSLContext.getInstance("TLS", serverProvider)
+        else SSLContext.getInstance("TLS")
         ctx.init(kmf.keyManagers, null, null)
         return ctx
     }

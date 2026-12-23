@@ -82,7 +82,7 @@ SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 adb install -r "$APK"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2> /dev/null || true
 adb shell appops set $PKG ACTIVATE_VPN allow
-adb logcat -c
+adb logcat -c || true
 adb shell am start -W -n $PKG/.MainActivity
 
 tap "Start capture"

@@ -223,6 +223,24 @@ class ProxyTest {
         assertTrue(requests.single().endsWith("user"))
     }
 
+    @Test fun `the bundled tls library can serve a client`() {
+        val tls = TlsInterceptor(appCa, serverProvider = TlsInterceptor.bundledProvider())
+        val listener = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1")).also { servers += it }
+        thread(isDaemon = true) {
+            val s = tls.serverSocketFor("old.test", listener.accept())
+            s.startHandshake()
+            readMessage(s.inputStream)
+            s.outputStream.write(ok("bundled"))
+            s.close()
+        }
+        val client = trusting(appCa).socketFactory.createSocket("127.0.0.1", listener.localPort) as SSLSocket
+        client.sslParameters = client.sslParameters.apply {
+            serverNames = listOf(SNIHostName("old.test"))
+        }
+        client.outputStream.write("GET / HTTP/1.1\r\n\r\n".toByteArray())
+        assertTrue(readMessage(client.inputStream)!!.endsWith("bundled"))
+    }
+
     @Test fun `a client that rejects our certificate gets the real one next time`() {
         val port = server("pinned.test", ok("direct"))
         try {
