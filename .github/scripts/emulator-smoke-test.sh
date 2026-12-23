@@ -170,11 +170,9 @@ tlssrv=$!
 adb reverse tcp:$SYSPORT tcp:$SYSPORT > /dev/null
 sleep 1
 
-# Probe from a FRESH app process (so it reads the current trust store), via the debug receiver.
-systrust_probe() {
-  adb shell am force-stop $PKG
-  adb shell am start -n $PKG/.MainActivity > /dev/null
-  sleep 2
+start_app() { adb shell am force-stop $PKG; adb shell am start -n $PKG/.MainActivity > /dev/null; sleep 2; }
+# Probe the running app (default trust) via the debug receiver.
+probe_running() {
   adb logcat -c
   adb shell am broadcast -a com.tracap.app.debug.HTTPS_CHECK -n $PKG/.debug.DebugReceiver \
     --es url "https://localhost:$SYSPORT/" > /dev/null
@@ -186,45 +184,35 @@ systrust_probe() {
   echo "TRACAP_SYSTRUST timeout"
 }
 
-before=$(systrust_probe)
+start_app
+before=$(probe_running)
 echo "default trust before install: $before"
 case "$before" in *result=200*) fail "system store already trusted Tracap before install; test is meaningless" ;; esac
 
-# Install into the live system store.
+# Install: bind-mount a merged trust store over the live one, in the global namespace and in every
+# zygote namespace, so apps forked afterwards trust the CA. Target is the Conscrypt APEX on 14+,
+# /system on 7-13. Mirrors SystemCaInstaller.installDirect (pinned by SystemCaInstallerTest).
 if [ "$SDK" -ge 34 ]; then target=/apex/com.android.conscrypt/cacerts; else target=/system/etc/security/cacerts; fi
 if [ "$SDK" -ge 30 ]; then ctx=system_security_cacerts_file; else ctx=system_file; fi
 WORK=/data/local/tmp/tracap-cacerts
 adb push "$OUT/ca.crt" "/data/local/tmp/$caname" > /dev/null
-if [ "$SDK" -lt 34 ]; then
-  # Android 7-13: /system is writable after remount, so drop the CA straight into the live store.
-  adb root > /dev/null 2>&1 || true
-  adb remount > /dev/null 2>&1 || true
-  adb shell "mount -o rw,remount /" 2> /dev/null || true
-  adb shell "mount -o rw,remount /system" 2> /dev/null || true
-  adb shell "cp -f /data/local/tmp/$caname $target/$caname"
-  adb shell "chmod 644 $target/$caname"
-  adb shell "chcon u:object_r:$ctx:s0 $target/$caname" || true
-else
-  # Android 14+: the store is a read-only APEX, so bind-mount a merged copy over it, into the
-  # global namespace and each zygote's namespace so apps started afterwards see it.
-  adb shell "mkdir -p $WORK"
-  adb shell "cp -rf $target/. $WORK"
-  adb shell "cp -f /data/local/tmp/$caname $WORK/$caname"
-  adb shell "chmod 644 $WORK/$caname"
-  adb shell "chown 0:0 $WORK/$caname"
-  adb shell "chcon -R u:object_r:$ctx:s0 $WORK" || true
-  adb shell "mount --bind $WORK $target"
-  for z in $(adb shell pgrep -f zygote 2> /dev/null | tr -d '\r'); do
-    adb shell "nsenter --mount=/proc/$z/ns/mnt -- mount --bind $WORK $target" 2> /dev/null || true
-  done
-fi
-
+adb shell "mkdir -p $WORK"
+adb shell "cp -rf $target/. $WORK"
+adb shell "cp -f /data/local/tmp/$caname $WORK/$caname"
+adb shell "chmod 644 $WORK/$caname; chown 0:0 $WORK/$caname"
+adb shell "chcon -R u:object_r:$ctx:s0 $WORK" 2> /dev/null || true
+adb shell "mount --bind $WORK $target"
+for z in $(adb shell pgrep -f zygote 2> /dev/null | tr -d '\r'); do
+  rc=$(adb shell "nsenter --mount=/proc/$z/ns/mnt -- mount --bind $WORK $target > /dev/null 2>&1; echo \$?" | tr -d '\r')
+  nsseen=$(adb shell "nsenter --mount=/proc/$z/ns/mnt -- ls $target 2> /dev/null" | tr -d '\r' | grep -c "^$caname")
+  echo "--- diag zygote $z: nsenter-mount rc=$rc cert-in-ns=$nsseen"
+done
 echo "--- diag: enforce=$(adb shell getenforce 2>/dev/null | tr -d '\r') nsenter=$(adb shell 'command -v nsenter || echo none' | tr -d '\r')"
-echo "--- diag: cert present in target: $(adb shell "ls $target 2>/dev/null" | tr -d '\r' | grep -c "^$caname")"
-adb shell "ls -Z $target/$caname 2>/dev/null" | tr -d '\r' | sed 's/^/--- diag ctx: /' || true
-adb shell "cat /proc/mounts" 2> /dev/null | grep -i cacert | tr -d '\r' | sed 's/^/--- diag mount: /' || echo "--- diag: no cacerts bind mount"
 
-after=$(systrust_probe)
+start_app
+apid=$(adb shell pidof $PKG 2> /dev/null | tr -d '\r' | awk '{print $1}')
+echo "--- diag: app pid=$apid cert-in-app-ns=$(adb shell "nsenter --mount=/proc/$apid/ns/mnt -- ls $target 2> /dev/null" | tr -d '\r' | grep -c "^$caname")"
+after=$(probe_running)
 echo "default trust after install: $after"
 kill $tlssrv 2> /dev/null || true
 adb reverse --remove "tcp:$SYSPORT" > /dev/null 2>&1 || true
