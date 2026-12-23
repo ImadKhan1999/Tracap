@@ -29,6 +29,9 @@ class DebugReceiver : BroadcastReceiver() {
                 when (intent.action) {
                     ACTION_HTTPS_CHECK -> httpsCheck(intent.getStringExtra("url"))
                     ACTION_TRUST_DUMP -> trustDump()
+                    ACTION_TRUST_VERIFY -> trustVerify(
+                        intent.getStringExtra("leaf"), intent.getStringExtra("ca"),
+                    )
                 }
             } finally {
                 pending.finish()
@@ -57,6 +60,40 @@ class DebugReceiver : BroadcastReceiver() {
         }
     }
 
+    // Pure cert-path check, no sockets: does the system trust store anchor a Tracap-signed leaf?
+    // Separates "the store anchors the chain" from "the HTTPS probe connects", so a failure points
+    // at the store lookup rather than the server/hostname/socket path.
+    private fun trustVerify(leafPath: String?, caPath: String?) {
+        try {
+            val cf = java.security.cert.CertificateFactory.getInstance("X509")
+            val leaf = FileInputStream(leafPath).use {
+                cf.generateCertificate(it) as java.security.cert.X509Certificate
+            }
+            val ca = FileInputStream(caPath).use {
+                cf.generateCertificate(it) as java.security.cert.X509Certificate
+            }
+            val chain = arrayOf(leaf, ca)
+            // 1) platform default store (init(null)) — what a real app uses.
+            val defFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            defFactory.init(null as KeyStore?)
+            val defTm = defFactory.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val def = runCatching { defTm.checkServerTrusted(chain, "RSA") }
+                .fold({ "OK" }, { "FAIL:${it.javaClass.simpleName}:${it.message}" })
+            // 2) a store built only from the CA file — proves the chain itself anchors.
+            val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+            ks.load(null, null)
+            ks.setCertificateEntry("ca", ca)
+            val ksFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            ksFactory.init(ks)
+            val ksTm = ksFactory.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val direct = runCatching { ksTm.checkServerTrusted(chain, "RSA") }
+                .fold({ "OK" }, { "FAIL:${it.javaClass.simpleName}:${it.message}" })
+            Log.i(TAG, "TRACAP_VERIFY default=$def ca-only=$direct")
+        } catch (e: Exception) {
+            Log.i(TAG, "TRACAP_VERIFY error=${e.javaClass.simpleName}:${e.message}")
+        }
+    }
+
     private fun trustDump() {
         try {
             val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
@@ -75,5 +112,6 @@ class DebugReceiver : BroadcastReceiver() {
         private const val MARKER = "TRACAP_SYSTRUST"
         private const val ACTION_HTTPS_CHECK = "com.tracap.app.debug.HTTPS_CHECK"
         private const val ACTION_TRUST_DUMP = "com.tracap.app.debug.TRUST_DUMP"
+        private const val ACTION_TRUST_VERIFY = "com.tracap.app.debug.TRUST_VERIFY"
     }
 }

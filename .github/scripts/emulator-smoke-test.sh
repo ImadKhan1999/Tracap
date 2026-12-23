@@ -233,6 +233,14 @@ adb logcat -c
 adb shell am broadcast -a com.tracap.app.debug.TRUST_DUMP -n $PKG/.debug.DebugReceiver > /dev/null
 for _ in $(seq 8); do d=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_TRUSTDUMP.*' | tail -1); [ -n "$d" ] && break; sleep 1; done
 echo "--- diag: $d"
+# Pure cert-path check (no sockets): does the live store anchor a Tracap leaf, and does the chain
+# anchor at all under a CA-only store? Separates a store-lookup failure from a socket/probe one.
+adb push "$OUT/leaf.crt" /data/local/tmp/tracap-leaf.crt > /dev/null
+adb push "$OUT/ca-store.crt" /data/local/tmp/tracap-ca.crt > /dev/null
+adb shell am broadcast -a com.tracap.app.debug.TRUST_VERIFY -n $PKG/.debug.DebugReceiver \
+  --es leaf /data/local/tmp/tracap-leaf.crt --es ca /data/local/tmp/tracap-ca.crt > /dev/null
+for _ in $(seq 8); do v=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_VERIFY.*' | tail -1); [ -n "$v" ] && break; sleep 1; done
+echo "--- diag: $v"
 after=$(probe_running)
 adb logcat -d 2> /dev/null | grep -iE "avc: .*denied.*(cacert|$caname)|denied.*tracap" | tr -d '\r' | sed 's/^/--- diag avc: /' | head -6 || true
 echo "default trust after install: $after"

@@ -8,6 +8,7 @@
             <intent-filter>
                 <action android:name="com.tracap.app.debug.HTTPS_CHECK" />
                 <action android:name="com.tracap.app.debug.TRUST_DUMP" />
+                <action android:name="com.tracap.app.debug.TRUST_VERIFY" />
             </intent-filter>
         </receiver>
     </application>
