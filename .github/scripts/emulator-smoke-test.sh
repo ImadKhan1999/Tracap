@@ -168,8 +168,11 @@ echo "--- diag ca match: store=$(openssl x509 -in "$OUT/ca-store.crt" -noout -mo
 caname="$(openssl x509 -in "$OUT/ca-store.crt" -noout -subject_hash_old).0"
 # A leaf for localhost signed by that same Tracap CA, served from the host and reached over adb reverse.
 openssl req -new -newkey rsa:2048 -nodes -keyout "$OUT/leaf.key" -subj "/CN=localhost" -out "$OUT/leaf.csr" 2> /dev/null
+# serverAuth EKU + leaf keyUsage/basicConstraints: newer Android enforces these in the TLS socket
+# path (a bare leaf anchors in a direct checkServerTrusted but is rejected mid-handshake).
 openssl x509 -req -in "$OUT/leaf.csr" -CA "$OUT/ca-store.crt" -CAkey "$OUT/ca-full.pem" -CAcreateserial -days 2 \
-  -extfile <(printf 'subjectAltName=DNS:localhost') -out "$OUT/leaf.crt" 2> /dev/null
+  -extfile <(printf 'subjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth') \
+  -out "$OUT/leaf.crt" 2> /dev/null
 cat "$OUT/leaf.crt" "$OUT/ca-store.crt" "$OUT/leaf.key" > "$OUT/server.pem"
 SYSPORT=8081
 python3 "$(dirname "$0")/tls-echo-server.py" "$OUT/server.pem" $SYSPORT > /dev/null 2>&1 &
