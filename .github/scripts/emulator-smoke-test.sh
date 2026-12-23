@@ -149,6 +149,73 @@ tap "Stop capture"
 sleep 3
 fetch http://example.com/
 
+echo "== System-level CA trust (root): decrypt apps that trust only the system store"
+# Prove that installing the Tracap CA into the system store makes an ordinary app — one using the
+# platform default trust, not user-installed certificates — accept a Tracap-signed certificate.
+# This mirrors exactly the whitelisted command sequence SystemCaInstaller.installDirect() runs
+# (pinned by SystemCaInstallerTest), run here as adb-root since the stock emulator has no app `su`.
+adb pull "/data/data/$PKG/files/tracap-ca.p12" "$OUT/sys-ca.p12" > /dev/null
+openssl pkcs12 -in "$OUT/sys-ca.p12" -nodes -passin pass:tracap-local -legacy -out "$OUT/ca-key.pem" 2> /dev/null ||
+  openssl pkcs12 -in "$OUT/sys-ca.p12" -nodes -passin pass:tracap-local -out "$OUT/ca-key.pem"
+rm "$OUT/sys-ca.p12"
+caname=$(openssl x509 -in "$OUT/ca.crt" -noout -subject_hash_old)
+# A leaf for localhost signed by the Tracap CA, served from the host and reached over adb reverse.
+openssl req -new -newkey rsa:2048 -nodes -keyout "$OUT/leaf.key" -subj "/CN=localhost" -out "$OUT/leaf.csr" 2> /dev/null
+openssl x509 -req -in "$OUT/leaf.csr" -CA "$OUT/ca.crt" -CAkey "$OUT/ca-key.pem" -CAcreateserial -days 2 \
+  -extfile <(printf 'subjectAltName=DNS:localhost') -out "$OUT/leaf.crt" 2> /dev/null
+cat "$OUT/leaf.crt" "$OUT/ca.crt" "$OUT/leaf.key" > "$OUT/server.pem"
+SYSPORT=8081
+python3 "$(dirname "$0")/tls-echo-server.py" "$OUT/server.pem" $SYSPORT > /dev/null 2>&1 &
+tlssrv=$!
+adb reverse tcp:$SYSPORT tcp:$SYSPORT > /dev/null
+sleep 1
+
+# Probe from a FRESH app process (so it reads the current trust store), via the debug receiver.
+systrust_probe() {
+  adb shell am force-stop $PKG
+  adb shell am start -n $PKG/.MainActivity > /dev/null
+  sleep 2
+  adb logcat -c
+  adb shell am broadcast -a com.tracap.app.debug.HTTPS_CHECK -n $PKG/.debug.DebugReceiver \
+    --es url "https://localhost:$SYSPORT/" > /dev/null
+  for _ in $(seq 12); do
+    line=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_SYSTRUST.*' | tail -1)
+    [ -n "$line" ] && { echo "$line"; return; }
+    sleep 1
+  done
+  echo "TRACAP_SYSTRUST timeout"
+}
+
+before=$(systrust_probe)
+echo "default trust before install: $before"
+case "$before" in *result=200*) fail "system store already trusted Tracap before install; test is meaningless" ;; esac
+
+# Install into the live system store.
+if [ "$SDK" -ge 34 ]; then target=/apex/com.android.conscrypt/cacerts; else target=/system/etc/security/cacerts; fi
+if [ "$SDK" -ge 30 ]; then ctx=system_security_cacerts_file; else ctx=system_file; fi
+WORK=/data/local/tmp/tracap-cacerts
+adb push "$OUT/ca.crt" "/data/local/tmp/$caname" > /dev/null
+adb shell "mkdir -p $WORK"
+adb shell "cp -rf $target/. $WORK"
+adb shell "cp -f /data/local/tmp/$caname $WORK/$caname"
+adb shell "chmod 644 $WORK/$caname"
+adb shell "chown 0:0 $WORK/$caname"
+adb shell "chcon -R u:object_r:$ctx:s0 $WORK" || true
+adb shell "mount --bind $WORK $target"
+for z in $(adb shell pgrep -f zygote 2> /dev/null | tr -d '\r'); do
+  adb shell "nsenter --mount=/proc/$z/ns/mnt -- mount --bind $WORK $target" 2> /dev/null || true
+done
+
+after=$(systrust_probe)
+echo "default trust after install: $after"
+kill $tlssrv 2> /dev/null || true
+adb reverse --remove "tcp:$SYSPORT" > /dev/null 2>&1 || true
+case "$after" in
+  *result=200*) echo "system-store trust works on API $SDK" ;;
+  *) fail "system store did not trust Tracap after install: $after" ;;
+esac
+adb shell "umount $target" 2> /dev/null || true
+
 echo "== A newer release is offered, downloaded and handed to the installer"
 size=$(stat -c %s "$APK")
 cp "$APK" "$OUT/update.apk"

@@ -58,6 +58,18 @@ class RootManager(
     suspend fun uninstallSystemCa(): Boolean =
         gateOpen() && runCatching { systemCaInstaller.uninstall() }.getOrDefault(false)
 
+    /** Install the MITM CA into the live trust store now (no reboot); falls back on failure. */
+    suspend fun installSystemCaDirect(sdkInt: Int): Outcome {
+        if (!gateOpen()) return Outcome.NotEligible
+        return runCatching {
+            val result = systemCaInstaller.installDirect(sdkInt, File(context.cacheDir, "tracap-ca"))
+            if (result.success) Outcome.Success(result.detail) else Outcome.FellBack(result.detail)
+        }.getOrElse { Outcome.FellBack(it.message ?: "install failed") }
+    }
+
+    suspend fun uninstallSystemCaDirect(sdkInt: Int): Boolean =
+        gateOpen() && runCatching { systemCaInstaller.uninstallDirect(sdkInt) }.getOrDefault(false)
+
     /** Start iptables-based capture; on any failure, cleans up and signals fallback to VPN. */
     suspend fun startIptablesCapture(proxyPort: Int): Outcome {
         if (!gateOpen()) return Outcome.NotEligible

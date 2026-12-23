@@ -27,6 +27,9 @@ class RootShell {
         "ip6tables ",
         "settings ",
         "mv ",
+        "pgrep ",     // read-only: locate zygote processes for the trust-store bind-mount
+        "nsenter ",   // enter a process mount namespace to apply the bind-mount to future apps
+        "chcon ",     // set the SELinux file context so apps may read the staged CA files
         "rm /data/adb/modules/tracap_ca",     // scoped: only Tracap's own module dir
         "rm -r /data/adb/modules/tracap_ca",
     )

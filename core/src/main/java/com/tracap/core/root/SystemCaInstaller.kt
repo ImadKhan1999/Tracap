@@ -94,7 +94,109 @@ class SystemCaInstaller(
         return result.success
     }
 
+    /**
+     * Install the CA into the LIVE system trust store immediately, without Magisk and without a
+     * reboot, by bind-mounting a merged copy of the trust store over it — in the global mount
+     * namespace and in every zygote's namespace, so apps started afterwards trust the CA at once.
+     *
+     * This is the path that makes most apps decryptable in a debugging session: the large majority
+     * of apps honour the system store but ignore user-installed certificates. It is fully reversible
+     * ([uninstallDirect] unmounts it, and a reboot clears it since nothing on disk changed) and only
+     * ever mounts over the trust-store directory — never any other path, and never a write to a real
+     * partition.
+     *
+     * Returns a failure (not an exception) if any step is refused, so the caller can fall back.
+     */
+    suspend fun installDirect(sdkInt: Int, cacheDir: File): InstallResult {
+        val caFileName = androidCaFileName()
+        val staged = File(cacheDir, caFileName).apply { parentFile?.mkdirs(); writeText(certManager.caCertificatePem()) }
+        val target = trustStorePath(sdkInt)
+
+        // Required: stage the merged store and bind-mount it in the global namespace.
+        for (cmd in directInstallCommands(sdkInt, WORK_DIR, staged.absolutePath, caFileName)) {
+            val result = shell.run(cmd)
+            log.record("Install system CA (live)", cmd, "umount $target", result.success)
+            if (!result.success) {
+                uninstallDirect(sdkInt)
+                return InstallResult(false, "live-bind-mount", "step failed, unmounted: $cmd")
+            }
+        }
+
+        // Best-effort: also apply the mount inside each zygote's namespace. On Android 10+ apps are
+        // forked into a private namespace, so this is what lets apps started afterwards see the CA;
+        // on older versions the zygote shares the global namespace (and may lack `nsenter`), so a
+        // failure here is fine — the global mount above already covers those apps.
+        val zygotePids = findZygotePids()
+        var zygoteMounts = 0
+        for (cmd in zygoteMountCommands(sdkInt, WORK_DIR, zygotePids)) {
+            if (shell.run(cmd).success) zygoteMounts++
+        }
+        return InstallResult(
+            true, "live-bind-mount",
+            "CA $caFileName bind-mounted over $target (global + $zygoteMounts/${zygotePids.size} " +
+                "zygote namespaces); restart a target app to pick it up",
+        )
+    }
+
+    /** Reverse [installDirect]: unmount the trust store globally and in each zygote namespace. */
+    suspend fun uninstallDirect(sdkInt: Int): Boolean {
+        val target = trustStorePath(sdkInt)
+        var ok = shell.run("umount $target").success
+        for (pid in findZygotePids()) {
+            val r = shell.run("nsenter --mount=/proc/$pid/ns/mnt -- umount $target")
+            ok = ok && r.success
+        }
+        log.record("Remove live system CA", "umount $target", null, ok)
+        return ok
+    }
+
+    private suspend fun findZygotePids(): List<Int> {
+        val probe = shell.run("pgrep -f zygote")
+        if (!probe.success) return emptyList()
+        return probe.output.split(Regex("\\s+")).mapNotNull { it.trim().toIntOrNull() }
+    }
+
     companion object {
+        /** Where the merged, mountable copy of the trust store is staged. */
+        const val WORK_DIR = "/data/local/tmp/tracap-cacerts"
+
+        /** The live trust store path apps actually read on this API level. */
+        fun trustStorePath(sdkInt: Int): String =
+            if (sdkInt >= 34) "/apex/com.android.conscrypt/cacerts" else "/system/etc/security/cacerts"
+
+        /** The SELinux type a CA file must carry so apps may read it. It was renamed in Android 11. */
+        fun cacertsContext(sdkInt: Int): String =
+            if (sdkInt >= 30) "system_security_cacerts_file" else "system_file"
+
+        /**
+         * The exact, ordered root commands for a live install. Kept as a pure function so the unit
+         * test can pin it and the CI integration test can run the very same sequence. Every command
+         * is whitelisted by [RootShell] and free of shell metacharacters.
+         */
+        fun directInstallCommands(
+            sdkInt: Int,
+            workDir: String,
+            stagedCertPath: String,
+            caFileName: String,
+        ): List<String> {
+            val target = trustStorePath(sdkInt)
+            return listOf(
+                "mkdir -p $workDir",
+                "cp -rf $target/. $workDir",                    // seed from the existing trust store
+                "cp -f $stagedCertPath $workDir/$caFileName",   // add Tracap's CA
+                "chmod 644 $workDir/$caFileName",
+                "chown 0:0 $workDir/$caFileName",
+                "chcon -R u:object_r:${cacertsContext(sdkInt)}:s0 $workDir",
+                "mount --bind $workDir $target",                // live, global namespace
+            )
+        }
+
+        /** Best-effort per-zygote namespace mounts (needed on Android 10+). */
+        fun zygoteMountCommands(sdkInt: Int, workDir: String, zygotePids: List<Int>): List<String> {
+            val target = trustStorePath(sdkInt)
+            return zygotePids.map { "nsenter --mount=/proc/$it/ns/mnt -- mount --bind $workDir $target" }
+        }
+
         /** OpenSSL subject_hash_old: first 4 bytes of MD5(subject DER), little-endian, as %08x. */
         fun subjectHashOld(subjectDer: ByteArray): String {
             val md5 = MessageDigest.getInstance("MD5").digest(subjectDer)
