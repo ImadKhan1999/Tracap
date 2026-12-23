@@ -57,7 +57,11 @@ object PostmanConverter {
         items ?: return
         for (i in 0 until items.length()) {
             val item = items.getJSONObject(i)
-            item.optJSONArray("item")?.let { collectItems(it, out); continue }
+            val children = item.optJSONArray("item")
+            if (children != null) {
+                collectItems(children, out)
+                continue
+            }
             val request = item.optJSONObject("request") ?: continue
             out += parseRequest(request)
         }

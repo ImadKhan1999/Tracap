@@ -12,10 +12,13 @@ import javax.inject.Inject
 
 /** Simple line-based diff between two captured exchanges. */
 @HiltViewModel
-class DiffViewModel @Inject constructor(repository: TrafficRepository) : ViewModel() {
+class DiffViewModel @Inject constructor(private val repository: TrafficRepository) : ViewModel() {
 
     val entries: StateFlow<List<TrafficEntry>> =
         repository.observeRecent(500).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** List entries carry no bodies, so load the complete exchange to compare. */
+    suspend fun load(entry: TrafficEntry): TrafficEntry = repository.getEntry(entry.id) ?: entry
 
     enum class Op { SAME, ADDED, REMOVED }
     data class DiffLine(val op: Op, val text: String)

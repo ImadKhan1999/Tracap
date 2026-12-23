@@ -5,36 +5,46 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
 import android.os.ParcelFileDescriptor
-import com.tracap.core.net.ConnectionTracker
-import com.tracap.core.net.PacketParser
+import android.os.Process
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructPollfd
+import com.tracap.core.cert.CertificateManager
+import com.tracap.core.net.Flow
+import com.tracap.core.net.FlowTable
+import com.tracap.core.net.PerAppResolver
 import com.tracap.core.net.QuicDetector
-import com.tracap.core.net.UdpForwarder
-import com.tracap.core.net.IpProto
+import com.tracap.core.net.TunEngine
 import com.tracap.core.protocol.DnsParser
+import com.tracap.core.proxy.CaptureSink
+import com.tracap.core.proxy.HttpProxyHandler
+import com.tracap.core.proxy.InterceptPolicy
+import com.tracap.core.proxy.ProxyChain
+import com.tracap.core.proxy.ProxyServer
+import com.tracap.core.rules.RulePipeline
+import com.tracap.core.throttle.NetworkThrottler
+import com.tracap.core.tls.TlsInterceptor
 import dagger.hilt.android.AndroidEntryPoint
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.security.KeyStore
 import javax.inject.Inject
 
 /**
- * Android [VpnService] that creates a TUN interface, reads raw IP packets, and routes them:
- *  - TCP HTTP/HTTPS flows are handed to the local proxy (via the established TUN routing),
- *  - UDP:53 (DNS) is forwarded and parsed into DNS records,
- *  - UDP:443 (QUIC/HTTP-3) is detected and labelled (encrypted; not decoded).
+ * Android [VpnService] that routes the device's IPv4 traffic through Tracap:
+ *  - TCP is terminated by [TunEngine] and handed to the local [ProxyServer], which decodes HTTP(S),
+ *  - UDP is relayed, with DNS messages parsed into DNS records,
+ *  - HTTP/3 (QUIC) is labelled, and refused while decrypting so that clients fall back to TCP.
  *
- * This is the no-root capture path. It requests only the VPN transport; it does not modify
- * system state.
+ * Tracap itself is excluded from the VPN, so its own upstream sockets use the real network.
+ * IPv6 is not offered, which makes apps use IPv4 while capturing.
  */
 @AndroidEntryPoint
 class TracapVpnService : VpnService() {
@@ -47,18 +57,30 @@ class TracapVpnService : VpnService() {
         private const val MTU = 1500
         private const val VPN_ADDRESS = "10.111.222.1"
         private const val VPN_DNS = "10.111.222.2"
+        private const val FALLBACK_DNS = "8.8.8.8"
     }
 
     @Inject lateinit var vpnManager: VpnManager
     @Inject lateinit var dnsSink: DnsCaptureSink
+    @Inject lateinit var certManager: CertificateManager
+    @Inject lateinit var tls: TlsInterceptor
+    @Inject lateinit var proxyChain: ProxyChain
+    @Inject lateinit var throttler: NetworkThrottler
+    @Inject lateinit var pipeline: RulePipeline
+    @Inject lateinit var captureSink: CaptureSink
+    @Inject lateinit var flows: FlowTable
 
-    private val packetParser = PacketParser()
     private val dnsParser = DnsParser()
-    private val udpForwarder by lazy { UdpForwarder(protect = { protect(it) }) }
-    private val tracker = ConnectionTracker()
+    private val procResolver = PerAppResolver()
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
 
-    private var tunInterface: ParcelFileDescriptor? = null
-    private var scope: CoroutineScope? = null
+    /** One start/stop cycle; the flag tells its reader thread to release the interface. */
+    private class Session(val tun: ParcelFileDescriptor) { @Volatile var stopping = false }
+
+    private var session: Session? = null
+
+    /** Whether the user has installed the Tracap CA; without it no app could accept our certificates. */
+    @Volatile private var caInstalled = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -69,91 +91,154 @@ class TracapVpnService : VpnService() {
     }
 
     private fun startCapture() {
-        if (tunInterface != null) return
+        if (session != null) return
         startForeground(NOTIFICATION_ID, buildNotification())
+        throttler.config = vpnManager.config.throttle
+        val tun = runCatching { establish() }.getOrNull()
+        if (tun == null) {
+            vpnManager.onError()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        val current = Session(tun)
+        session = current
+        // Generating or loading the CA, and binding the proxy, is too slow for the main thread.
+        Thread({ run(current) }, "tracap-reader").start()
+    }
+
+    private fun establish(): ParcelFileDescriptor? {
         val builder = Builder()
             .setSession("Tracap")
             .setMtu(MTU)
+            .setBlocking(false)
             .addAddress(VPN_ADDRESS, 24)
             .addDnsServer(VPN_DNS)
             .addRoute("0.0.0.0", 0)
-            .addRoute("::", 0)
         applyPerAppFilter(builder)
-
-        val tun = runCatching { builder.establish() }.getOrNull()
-        if (tun == null) { vpnManager.onError(); stopSelf(); return }
-        tunInterface = tun
-        vpnManager.onRunning()
-
-        val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        scope = serviceScope
-        serviceScope.launch { readLoop(tun) }
+        return builder.establish()
     }
 
+    /** A VPN takes either an allow list or a block list. Tracap must stay outside in both cases. */
     private fun applyPerAppFilter(builder: Builder) {
         val config = vpnManager.config
-        if (!config.perAppFilterEnabled) return
-        runCatching {
-            config.allowedPackages.forEach { builder.addAllowedApplication(it) }
-            config.blockedPackages.forEach { builder.addDisallowedApplication(it) }
+        val allowed = if (config.perAppFilterEnabled) config.allowedPackages - packageName else emptySet()
+        if (allowed.isNotEmpty()) {
+            val added = allowed.count { runCatching { builder.addAllowedApplication(it) }.isSuccess }
+            if (added > 0) return
+        }
+        builder.addDisallowedApplication(packageName)
+        if (config.perAppFilterEnabled) {
+            config.blockedPackages.forEach { runCatching { builder.addDisallowedApplication(it) } }
         }
     }
 
-    private suspend fun readLoop(tun: ParcelFileDescriptor) {
-        val input = FileInputStream(tun.fileDescriptor)
+    private fun run(session: Session) {
+        val tun = session.tun
+        var proxy: ProxyServer? = null
+        var engine: TunEngine? = null
         val output = FileOutputStream(tun.fileDescriptor)
-        val buffer = ByteArray(MTU)
-        val currentScope = scope ?: return
-        while (currentScope.isActive) {
-            val length = runCatching { input.read(buffer) }.getOrDefault(-1)
-            if (length <= 0) continue
-            val ip = packetParser.parseIp(buffer, length) ?: continue
-            when (ip.protocol) {
-                IpProto.UDP -> handleUdp(buffer, length, ip, output)
-                IpProto.TCP -> handleTcp(buffer, length, ip)
-            }
-            vpnManager.updateStats { it.copy(activeConnections = tracker.activeCount) }
+        try {
+            caInstalled = isCaInstalled()
+            val policy = InterceptPolicy { vpnManager.config.sslDecryptEnabled && caInstalled }
+            val server = ProxyServer({ executor ->
+                HttpProxyHandler(
+                    flows, tls, proxyChain, throttler, pipeline, captureSink, policy, executor, ::packageFor,
+                )
+            })
+            proxy = server
+            val port = server.start()
+            val tunEngine = TunEngine(
+                writePacket = { packet, length -> runCatching { output.write(packet, 0, length) } },
+                flows = flows,
+                proxyPort = port,
+                virtualDns = VPN_DNS,
+                dnsServer = ::systemDns,
+                blockQuic = { vpnManager.config.sslDecryptEnabled && caInstalled },
+                observer = object : TunEngine.Observer {
+                    override fun onDnsMessage(payload: ByteArray) {
+                        runCatching { dnsParser.parse(payload) }.getOrNull()?.let(dnsSink::onDnsQuery)
+                    }
+
+                    override fun onQuicPacket(destAddress: String, payload: ByteArray) {
+                        QuicDetector.describe(payload)?.takeIf { it.isInitial }
+                            ?.let { dnsSink.onQuicFlow(destAddress, it.version) }
+                    }
+
+                    override fun onConnectionCount(count: Int) {
+                        vpnManager.updateStats { it.copy(activeConnections = count) }
+                    }
+                },
+                mtu = MTU,
+            )
+            engine = tunEngine
+            tunEngine.start()
+            if (session.stopping) return
+            vpnManager.onRunning()
+            readLoop(session, tunEngine)
+        } catch (_: Exception) {
+            if (!session.stopping) Handler(mainLooper).post { stopCapture(); vpnManager.onError() }
+        } finally {
+            engine?.stop()
+            proxy?.stop()
+            runCatching { tun.close() }
         }
     }
 
-    private suspend fun handleUdp(buffer: ByteArray, length: Int, ip: com.tracap.core.net.IpHeader, out: FileOutputStream) {
-        val udp = packetParser.parseUdp(buffer, ip.payloadOffset, length) ?: return
-        val payload = buffer.copyOfRange(udp.payloadOffset, length)
-        when {
-            udp.destPort == 53 -> {
-                dnsParser.parse(payload)?.let { dnsSink.onDnsQuery(it) }
-                udpForwarder.forward(ip.destAddress, udp.destPort, payload)
-            }
-            QuicDetector.isLikelyQuic(udp, payload) -> {
-                QuicDetector.describe(payload)?.let { dnsSink.onQuicFlow(ip.destAddress, it.version) }
-            }
+    private fun readLoop(session: Session, engine: TunEngine) {
+        val tun = session.tun
+        val input = FileInputStream(tun.fileDescriptor)
+        val buffer = ByteArray(32 * 1024)
+        val poll = arrayOf(StructPollfd().apply { fd = tun.fileDescriptor; events = OsConstants.POLLIN.toShort() })
+        while (!session.stopping) {
+            // Polling with a timeout, because closing the interface does not wake a blocked read.
+            if (Os.poll(poll, 500) == 0) continue
+            val length = input.read(buffer)
+            if (length > 0) engine.submit(buffer, length)
+            else if (poll[0].revents.toInt() and OsConstants.POLLIN == 0) throw java.io.IOException("VPN revoked")
         }
     }
 
-    private fun handleTcp(buffer: ByteArray, length: Int, ip: com.tracap.core.net.IpHeader) {
-        val tcp = packetParser.parseTcp(buffer, ip.payloadOffset, length) ?: return
-        val info = com.tracap.data.model.ConnectionInfo(
-            sourceAddress = ip.sourceAddress, sourcePort = tcp.sourcePort,
-            destAddress = ip.destAddress, destPort = tcp.destPort,
-            protocol = com.tracap.data.model.Protocol.TCP,
-        )
-        val conn = tracker.getOrCreate(com.tracap.core.net.TcpConnection(info))
-        conn.onSegment(tcp, length - tcp.payloadOffset)
-        // Full TCP reassembly + proxy hand-off is performed by the user-space proxy bridge;
-        // this records flow state for per-connection stats and the connection list.
-        tracker.sweep()
+    private fun systemDns(): InetAddress {
+        val servers = connectivity.activeNetwork?.let(connectivity::getLinkProperties)?.dnsServers.orEmpty()
+        return servers.firstOrNull { it.hostAddress != VPN_DNS } ?: InetAddress.getByName(FALLBACK_DNS)
+    }
+
+    private fun isCaInstalled(): Boolean = runCatching {
+        val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        store.getCertificateAlias(certManager.caCertificate ) != null
+    }.getOrDefault(false)
+
+    private fun packageFor(flow: Flow): String? {
+        val uid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                connectivity.getConnectionOwnerUid(
+                    OsConstants.IPPROTO_TCP,
+                    InetSocketAddress(flow.sourceAddress, flow.sourcePort),
+                    InetSocketAddress(flow.destAddress, flow.destPort),
+                )
+            }.getOrDefault(Process.INVALID_UID)
+        } else {
+            procResolver.uidForLocalPort(flow.sourcePort, "tcp6").takeIf { it >= 0 }
+                ?: procResolver.uidForLocalPort(flow.sourcePort, "tcp")
+        }
+        if (uid < 0) return null
+        return packageManager.getPackagesForUid(uid)?.firstOrNull() ?: "uid:$uid"
     }
 
     private fun stopCapture() {
-        vpnManager.updateStats { CaptureStats() }
-        scope?.cancel()
-        scope = null
-        runCatching { tunInterface?.close() }
-        tunInterface = null
+        val current = session ?: return
+        session = null
+        // The reader thread notices shortly and releases the interface itself, so the descriptor
+        // is never closed while it is still being read.
+        current.stopping = true
+        vpnManager.updateStats { it.copy(activeConnections = 0) }
         vpnManager.onStopped()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
+
+    override fun onRevoke() = stopCapture()
 
     override fun onDestroy() {
         stopCapture()
@@ -171,7 +256,12 @@ class TracapVpnService : VpnService() {
             this, 0, packageManager.getLaunchIntentForPackage(packageName),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(this)
+        }
+        return builder
             .setContentTitle("Tracap is capturing traffic")
             .setContentText("Tap to open")
             .setSmallIcon(android.R.drawable.ic_menu_view)

@@ -11,7 +11,7 @@ class CookieManager {
 
     /** Parse `Set-Cookie` response headers from an exchange into [CookieEntry] records. */
     fun fromResponse(entry: TrafficEntry): List<CookieEntry> {
-        val setCookies = entry.responseHeaders.filterKeys { it.equals("Set-Cookie", true) }.values
+        val setCookies = entry.responseHeaders.filterKeys { it.equals("Set-Cookie", true) }.values.flatMap { it.split('\n') }
         return setCookies.mapNotNull { parseSetCookie(it, entry.host) }
     }
 

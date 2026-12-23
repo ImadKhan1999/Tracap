@@ -1,5 +1,7 @@
 package com.tracap.app.ui.screens.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,11 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
     val opLog by viewModel.operationLog.collectAsStateWithLifecycle()
     val message by viewModel.rootMessage.collectAsStateWithLifecycle()
 
+    val certMessage by viewModel.certMessage.collectAsStateWithLifecycle()
+    val saveCa = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-x509-ca-cert"),
+    ) { uri -> uri?.let(viewModel::saveCaCertificate) }
+
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -59,18 +66,22 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Install the Tracap CA so HTTPS can be decrypted. On non-rooted devices, install it as a user certificate.",
+                        Text("To decrypt HTTPS, save the Tracap CA, then in system settings search for \"CA certificate\" and install the saved file. Restart capture afterwards. Only apps that trust user certificates can be decrypted; others are passed through.",
                             style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = {
+                        Button(onClick = { saveCa.launch("tracap-ca.crt") }) { Text("Save CA certificate") }
+                        certMessage?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        OutlinedButton(onClick = {
                             val file = viewModel.exportCaCertificate()
                             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                             val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "application/x-pem-file"
+                                type = "application/x-x509-ca-cert"
                                 putExtra(android.content.Intent.EXTRA_STREAM, uri)
                                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             context.startActivity(android.content.Intent.createChooser(intent, "Export Tracap CA"))
-                        }) { Text("Export / share CA certificate") }
+                        }) { Text("Share CA certificate") }
                     }
                 }
             }

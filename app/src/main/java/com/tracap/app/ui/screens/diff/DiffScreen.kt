@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,11 +29,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import com.tracap.app.ui.theme.MonoTextStyle
 import com.tracap.data.model.TrafficEntry
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiffScreen(navController: NavHostController, viewModel: DiffViewModel = hiltViewModel()) {
     val entries by viewModel.entries.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
     var left by remember { mutableStateOf<TrafficEntry?>(null) }
     var right by remember { mutableStateOf<TrafficEntry?>(null) }
 
@@ -42,9 +45,9 @@ fun DiffScreen(navController: NavHostController, viewModel: DiffViewModel = hilt
             LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 items(entries.take(50), key = { it.id }) { e ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                        FilterChip(selected = left?.id == e.id, onClick = { left = e }, label = { Text("A") })
+                        FilterChip(selected = left?.id == e.id, onClick = { scope.launch { left = viewModel.load(e) } }, label = { Text("A") })
                         Text("  ", Modifier.padding(2.dp))
-                        FilterChip(selected = right?.id == e.id, onClick = { right = e }, label = { Text("B") })
+                        FilterChip(selected = right?.id == e.id, onClick = { scope.launch { right = viewModel.load(e) } }, label = { Text("B") })
                         Text("  ${e.method} ${e.host}${e.path}".take(60),
                             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(start = 6.dp))
                     }

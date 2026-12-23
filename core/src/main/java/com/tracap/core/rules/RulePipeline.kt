@@ -3,6 +3,8 @@ package com.tracap.core.rules
 import com.tracap.data.model.BreakpointStage
 import com.tracap.data.model.TrafficEntry
 import com.tracap.data.model.TrafficState
+import com.tracap.data.model.RewriteTarget
+import com.tracap.data.model.TriggerActionType
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -27,6 +29,16 @@ class RulePipeline @Inject constructor(
     /** Returns a short-circuit response (mock or map-local) if one applies, else null. */
     fun mockResponse(entry: TrafficEntry): TrafficEntry? =
         mapLocal.resolve(entry) ?: mockEngine.match(entry)
+
+    /**
+     * Whether any rule could change this exchange's response. If not, the response can be
+     * streamed to the app as it arrives instead of being buffered.
+     */
+    fun mayModifyResponse(entry: TrafficEntry): Boolean =
+        rewriteEngine.all().any { it.enabled && it.target in RESPONSE_TARGETS } ||
+            scriptEngine.hasScript() ||
+            breakpointEngine.breaksResponse(entry) ||
+            triggerEngine.all().any { it.enabled && it.action == TriggerActionType.AUTO_BREAKPOINT }
 
     suspend fun onRequest(entry: TrafficEntry): TrafficEntry {
         if (!accessControl.isAllowed(entry)) {
@@ -53,5 +65,10 @@ class RulePipeline @Inject constructor(
             e = breakpointEngine.interceptResponse(e) ?: e
         }
         return e
+    }
+
+    private companion object {
+        val RESPONSE_TARGETS =
+            setOf(RewriteTarget.RESPONSE_HEADER, RewriteTarget.RESPONSE_BODY, RewriteTarget.STATUS_CODE)
     }
 }

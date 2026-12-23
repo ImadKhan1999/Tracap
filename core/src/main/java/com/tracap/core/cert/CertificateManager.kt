@@ -1,6 +1,5 @@
 package com.tracap.core.cert
 
-import android.content.Context
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
@@ -11,8 +10,8 @@ import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.bouncycastle.util.encoders.Base64
 import java.io.File
 import java.math.BigInteger
 import java.security.KeyPair
@@ -28,12 +27,19 @@ import java.util.concurrent.ConcurrentHashMap
  * [KeyStore]; it never leaves the device.
  */
 class CertificateManager(
-    private val context: Context,
+    private val storageDir: File,
     private val authority: CertificateAuthority = CertificateAuthority(),
 ) {
-    private val keystoreFile: File get() = File(context.filesDir, "tracap-ca.p12")
+    private val keystoreFile: File get() = File(storageDir, "tracap-ca.p12")
     private val keystorePassword = "tracap-local".toCharArray()
     private val leafCache = ConcurrentHashMap<String, CertificateAuthority.CaMaterial>()
+
+    private val random = java.security.SecureRandom()
+
+    /** Shared by all leaves: generating an RSA key per host would stall every first connection. */
+    private val leafKeyPair: KeyPair by lazy {
+        KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    }
 
     @Volatile private var ca: CertificateAuthority.CaMaterial? = null
 
@@ -52,7 +58,7 @@ class CertificateManager(
     /** Returns the CA certificate encoded as PEM for user install. */
     fun caCertificatePem(): String {
         val der = caCertificate.encoded
-        val b64 = android.util.Base64.encodeToString(der, android.util.Base64.NO_WRAP)
+        val b64 = Base64.toBase64String(der)
         return "-----BEGIN CERTIFICATE-----\n" + b64.chunked(64).joinToString("\n") +
             "\n-----END CERTIFICATE-----\n"
     }
@@ -60,11 +66,12 @@ class CertificateManager(
     /** Generate (or return cached) a leaf certificate for [host], signed by the root CA. */
     fun leafFor(host: String): CertificateAuthority.CaMaterial = leafCache.getOrPut(host) {
         val root = ensureCa()
-        val keyPair: KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val keyPair = leafKeyPair
         val now = System.currentTimeMillis()
         val builder = JcaX509v3CertificateBuilder(
-            X500Name(root.certificate.subjectX500Principal.name),
-            BigInteger.valueOf(now).add(BigInteger.valueOf(host.hashCode().toLong() and 0xFFFF)),
+            // Must be byte-for-byte the CA's subject, or clients cannot build the chain.
+            X500Name.getInstance(root.certificate.subjectX500Principal.encoded),
+            BigInteger(64, random).setBit(0),
             Date(now - 24L * 60 * 60 * 1000),
             Date(now + 397L * 24 * 60 * 60 * 1000),
             X500Name("CN=$host"),
@@ -76,10 +83,8 @@ class CertificateManager(
         builder.addExtension(Extension.subjectAlternativeName, false, GeneralNames(sanFor(host)))
 
         val signer = JcaContentSignerBuilder("SHA256withRSA")
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
             .build(root.keyPair.private)
         val cert = JcaX509CertificateConverter()
-            .setProvider(BouncyCastleProvider.PROVIDER_NAME)
             .getCertificate(builder.build(signer))
         CertificateAuthority.CaMaterial(keyPair, cert)
     }

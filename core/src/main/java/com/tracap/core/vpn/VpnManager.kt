@@ -5,6 +5,7 @@ import android.content.Intent
 import com.tracap.data.model.CaptureConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -43,5 +44,5 @@ class VpnManager @Inject constructor() {
     fun onRunning() { _state.value = VpnState.RUNNING }
     fun onStopped() { _state.value = VpnState.IDLE }
     fun onError() { _state.value = VpnState.ERROR }
-    fun updateStats(transform: (CaptureStats) -> CaptureStats) { _stats.value = transform(_stats.value) }
+    fun updateStats(transform: (CaptureStats) -> CaptureStats) = _stats.update(transform)
 }
