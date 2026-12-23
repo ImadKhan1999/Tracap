@@ -1,8 +1,10 @@
 package com.tracap.core.di
 
 import android.content.Context
+import android.os.Build
 import com.tracap.core.capture.PersistingCaptureSink
 import com.tracap.core.cert.CertificateManager
+import com.tracap.core.net.FlowTable
 import com.tracap.core.proxy.CaptureSink
 import com.tracap.core.proxy.ProxyChain
 import com.tracap.core.rules.AccessControl
@@ -35,14 +37,21 @@ object CoreModule {
 
     @Provides @Singleton
     fun provideCertificateManager(@ApplicationContext ctx: Context): CertificateManager =
-        CertificateManager(ctx)
+        CertificateManager(ctx.filesDir)
 
     @Provides @Singleton
     fun provideTlsInterceptor(certManager: CertificateManager): TlsInterceptor =
-        TlsInterceptor(certManager)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            TlsInterceptor(certManager, serverProvider = TlsInterceptor.bundledProvider())
+        } else {
+            TlsInterceptor(certManager)
+        }
 
     @Provides @Singleton
     fun provideProxyChain(): ProxyChain = ProxyChain()
+
+    @Provides @Singleton
+    fun provideFlowTable(): FlowTable = FlowTable()
 
     @Provides @Singleton
     fun provideThrottler(): NetworkThrottler = NetworkThrottler()

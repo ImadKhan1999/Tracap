@@ -18,9 +18,9 @@ import com.tracap.app.ui.theme.MethodOther
 import com.tracap.app.ui.theme.MethodPatch
 import com.tracap.app.ui.theme.MethodPost
 import com.tracap.app.ui.theme.MethodPut
-import com.tracap.app.ui.theme.TracapAmber
-import com.tracap.app.ui.theme.TracapGreen
-import com.tracap.app.ui.theme.TracapRed
+import com.tracap.app.ui.theme.StatusWarning
+import com.tracap.app.ui.theme.StatusSuccess
+import com.tracap.app.ui.theme.StatusError
 
 fun methodColor(method: String): Color = when (method.uppercase()) {
     "GET" -> MethodGet
@@ -32,9 +32,9 @@ fun methodColor(method: String): Color = when (method.uppercase()) {
 }
 
 fun statusColor(code: Int): Color = when (code) {
-    in 200..299 -> TracapGreen
-    in 300..399 -> TracapAmber
-    in 400..599 -> TracapRed
+    in 200..299 -> StatusSuccess
+    in 300..399 -> StatusWarning
+    in 400..599 -> StatusError
     else -> MethodOther
 }
 

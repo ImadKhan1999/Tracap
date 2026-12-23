@@ -37,6 +37,9 @@ class BreakpointEngine {
                 RuleMatching.matches(it.matcher, entry)
         }
 
+    /** True if [entry]'s response would be paused, so it has to be buffered first. */
+    fun breaksResponse(entry: TrafficEntry): Boolean = shouldBreak(entry, BreakpointStage.RESPONSE)
+
     /** Force a breakpoint on a specific entry regardless of configured rules (used by triggers). */
     suspend fun forcePause(entry: TrafficEntry, stage: BreakpointStage): TrafficEntry? = pause(entry, stage)
 

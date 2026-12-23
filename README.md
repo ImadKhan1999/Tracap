@@ -14,6 +14,9 @@ A professional HTTP(S) traffic capture and debugging tool for Android (comparabl
 - **Rich UI** — real-time traffic list, tabbed request/response detail, search & filter, highlight rules, diff, saved sessions, settings.
 - **Storage** — Room database, HAR import/export.
 
+Some of this is not usable from the app yet; see the known limits in the
+[1.0.0 release notes](.github/release-notes/1.0.0.md).
+
 ## Modules
 
 | Module | Responsibility |
@@ -29,6 +32,15 @@ A professional HTTP(S) traffic capture and debugging tool for Android (comparabl
 ```
 
 Requires JDK 17, Android SDK (compileSdk 35), minSdk 24.
+
+## Releases
+
+GitHub Actions builds every pull request and tests it on Android 7 to 17 emulators. To publish a
+version, raise `versionCode` and `versionName` in `app/build.gradle.kts` and merge to `main`: the
+workflow signs the APK and creates the GitHub release. Signing needs the `SIGNING_KEY` repository
+secret, in the format `<password>:<base64 PKCS12 keystore>`. Keep a backup of that key, because
+Android only installs updates signed with the same one. Installed copies of Tracap look at the latest release
+when they start and offer it as an in-app update.
 
 ## Safety contract for root features
 

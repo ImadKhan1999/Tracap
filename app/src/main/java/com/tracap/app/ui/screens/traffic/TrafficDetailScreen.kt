@@ -74,8 +74,8 @@ fun TrafficDetailScreen(
             }
             when (tab) {
                 0 -> OverviewTab(e)
-                1 -> HeadersAndBody(e.requestHeaders, e.requestBody, e.requestHeaders["Content-Type"])
-                2 -> HeadersAndBody(e.responseHeaders, e.responseBody, e.responseHeaders["Content-Type"])
+                1 -> HeadersAndBody(e.requestHeaders, e.requestBody, contentType(e.requestHeaders))
+                2 -> HeadersAndBody(e.responseHeaders, e.responseBody, contentType(e.responseHeaders))
                 3 -> TimingTab(e)
                 4 -> CookiesTab(viewModel)
                 5 -> NotesTab(notes.map { it.text }, viewModel::addNote)
@@ -83,6 +83,9 @@ fun TrafficDetailScreen(
         }
     }
 }
+
+private fun contentType(headers: Map<String, String>): String? =
+    headers.entries.firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
 
 @Composable
 private fun OverviewTab(e: TrafficEntry) {
@@ -92,6 +95,7 @@ private fun OverviewTab(e: TrafficEntry) {
             MethodTag(e.method); StatusTag(e.statusCode)
         }
         SelectionContainer { Text(e.url, style = MaterialTheme.typography.bodyMedium) }
+        if (e.statusMessage.isNotEmpty()) KeyValue("Result", e.statusMessage)
         KeyValue("Protocol", e.protocol.name)
         KeyValue("Remote", e.remoteAddress)
         KeyValue("Duration", Formatting.duration(e.durationMs))

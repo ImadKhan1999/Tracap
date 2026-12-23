@@ -1,0 +1,17 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="96dp" android:height="96dp"
+    android:viewportWidth="1024" android:viewportHeight="1024">
+    <group android:pivotX="512" android:pivotY="512" android:scaleX="1" android:scaleY="1">
+        <!-- Lens over the traffic -->
+        <path android:pathData="M 660 660 L 790 790" android:strokeWidth="92" android:strokeLineCap="round" android:fillColor="#00000000"><aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="300" android:startY="250" android:endX="740" android:endY="760" android:startColor="#38BDF8" android:endColor="#0066FF" /></aapt:attr></path>
+        <path android:pathData="M 470 230 A 240 240 0 1 0 470.1 230 Z" android:strokeWidth="68" android:fillColor="#0B1526"><aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="300" android:startY="250" android:endX="740" android:endY="760" android:startColor="#38BDF8" android:endColor="#0066FF" /></aapt:attr></path>
+        <!-- Captured signal -->
+        <path android:pathData="M 330 480 L 400 480 L 445 370 L 510 580 L 555 480 L 612 480" android:strokeWidth="60" android:strokeAlpha="0.2" android:strokeColor="#00FFC2" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+        <path android:pathData="M 330 480 L 400 480 L 445 370 L 510 580 L 555 480 L 612 480" android:strokeWidth="36" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"><aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="280" android:startY="250" android:endX="760" android:endY="820" android:startColor="#00FFC2" android:endColor="#00D285" /></aapt:attr></path>
+        <!-- ImadLabs quantum dot (brand signature) -->
+        <path android:pathData="M 780 176 A 64 64 0 1 0 780.1 176 Z" android:fillColor="#3800FFC2" />
+        <path android:pathData="M 780 194 A 46 46 0 1 0 780.1 194 Z" android:fillColor="#00FFC2" />
+        <path android:pathData="M 780 220 A 20 20 0 1 0 780.1 220 Z" android:fillColor="#FFFFFF" />
+    </group>
+</vector>

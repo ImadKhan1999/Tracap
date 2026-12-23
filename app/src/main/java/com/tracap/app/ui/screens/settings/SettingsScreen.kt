@@ -1,5 +1,7 @@
 package com.tracap.app.ui.screens.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,9 @@ import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import com.tracap.app.BuildConfig
+import com.tracap.app.ui.brand.ImadLabsMark
+import com.tracap.app.ui.brand.openImadLabsTelegram
 import com.tracap.app.ui.navigation.Routes
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -42,6 +47,11 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
     val config by viewModel.config.collectAsStateWithLifecycle()
     val opLog by viewModel.operationLog.collectAsStateWithLifecycle()
     val message by viewModel.rootMessage.collectAsStateWithLifecycle()
+
+    val certMessage by viewModel.certMessage.collectAsStateWithLifecycle()
+    val saveCa = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/x-x509-ca-cert"),
+    ) { uri -> uri?.let(viewModel::saveCaCertificate) }
 
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
@@ -59,18 +69,22 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Install the Tracap CA so HTTPS can be decrypted. On non-rooted devices, install it as a user certificate.",
+                        Text("To decrypt HTTPS, save the Tracap CA, then in system settings search for \"CA certificate\" and install the saved file. Restart capture afterwards. Only apps that trust user certificates can be decrypted; others are passed through.",
                             style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = {
+                        Button(onClick = { saveCa.launch("tracap-ca.crt") }) { Text("Save CA certificate") }
+                        certMessage?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                        OutlinedButton(onClick = {
                             val file = viewModel.exportCaCertificate()
                             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                             val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "application/x-pem-file"
+                                type = "application/x-x509-ca-cert"
                                 putExtra(android.content.Intent.EXTRA_STREAM, uri)
                                 addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
                             context.startActivity(android.content.Intent.createChooser(intent, "Export Tracap CA"))
-                        }) { Text("Export / share CA certificate") }
+                        }) { Text("Share CA certificate") }
                     }
                 }
             }
@@ -132,8 +146,17 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
             item { NavRow("Highlight rules") { navController.navigate(Routes.HIGHLIGHT) } }
             item { NavRow("Sessions") { navController.navigate(Routes.SESSIONS) } }
             item { HorizontalDivider(Modifier.padding(vertical = 12.dp)) }
-            item { Text("Tracap · HTTP traffic capture & debugging", style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.padding(bottom = 24.dp)) }
+            item { SectionTitle("About") }
+            item {
+                Card(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ImadLabsMark()
+                        Text("Tracap ${BuildConfig.VERSION_NAME}, made by ImadLabs", style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = viewModel::checkForUpdates) { Text("Check for updates") }
+                        OutlinedButton(onClick = { openImadLabsTelegram(context) }) { Text("Join ImadLabs on Telegram") }
+                    }
+                }
+            }
         }
     }
 }

@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Installs the APK on a running emulator, starts capture through the UI, and checks that other
+# apps' traffic still works, is recorded, and is decrypted once the Tracap CA is trusted.
+set -euo pipefail
+
+APK=$1
+OUT=${2:-smoke}
+PKG=com.tracap.app
+mkdir -p "$OUT"
+
+fail() {
+  echo "FAIL: $*"
+  adb exec-out screencap -p > "$OUT/failure.png" || true
+  adb logcat -d > "$OUT/logcat.txt" || true
+  adb shell 'ip addr show tun0; ip rule; ping -c 1 -W 3 example.com' 2>&1 | head -40 || true
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+  adb shell cat /sdcard/ui.xml | grep -oE 'text="[^"]+"' || true
+  grep -iE "tracap|vpn|AndroidRuntime" "$OUT/logcat.txt" | tail -60 || true
+  exit 1
+}
+
+# Taps the first UI element whose text or description matches $1.
+tap() {
+  local bounds
+  for _ in $(seq 20); do
+    adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+    bounds=$(adb shell cat /sdcard/ui.xml 2> /dev/null | tr '>' '\n' |
+      grep -E "(text|content-desc)=\"[^\"]*$1" | grep -oE 'bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -1 || true)
+    if [ -n "$bounds" ]; then
+      read -r x1 y1 x2 y2 <<< "$(echo "$bounds" | grep -oE '[0-9]+' | xargs)"
+      adb shell input tap $(((x1 + x2) / 2)) $(((y1 + y2) / 2))
+      return
+    fi
+    sleep 1
+  done
+  fail "no UI element matching '$1'"
+}
+
+wait_for_text() {
+  for _ in $(seq 30); do
+    adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+    if adb shell cat /sdcard/ui.xml 2> /dev/null | grep "$1" > /dev/null; then return; fi
+    sleep 1
+  done
+  fail "'$1' did not appear"
+}
+
+wait_for_vpn() {
+  for _ in $(seq 20); do
+    if adb shell ip addr show tun0 2> /dev/null | grep -q 10.111.222.1; then sleep 2; return; fi
+    sleep 1
+  done
+  fail "the VPN did not start"
+}
+
+# These images have no TLS client, so requests are made on the host and carried by an nc relay on
+# the device. adb runs as root here; the relay runs as the ordinary shell user, as an app would.
+RELAY=19443
+fetch() {
+  local url=$1 host port out
+  shift
+  host=$(echo "$url" | cut -d/ -f3)
+  port=443
+  [[ $url == http://* ]] && port=80
+  for attempt in 1 2 3; do
+    adb shell "su 2000 toybox nc -l -p $RELAY toybox nc $host $port" > /dev/null 2>&1 &
+    local relay=$!
+    sleep 1
+    adb forward tcp:$RELAY tcp:$RELAY > /dev/null
+    out=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' --http1.1 --connect-to "::127.0.0.1:$RELAY" "$@" "$url" 2>&1 || true)
+    kill $relay 2> /dev/null || true
+    adb shell 'pkill -f "nc -l"' > /dev/null 2>&1 || true
+    echo "$url $* (attempt $attempt) -> $out"
+    [[ $out == 200 ]] && return
+    sleep 2
+  done
+  fail "request failed: $url"
+}
+
+captured() {
+  local db=/data/data/$PKG/databases
+  local name
+  name=$(adb shell "ls $db" | tr -d '\r' | grep -vE 'wal|shm|journal' | head -1)
+  for f in "$name" "$name-wal" "$name-shm"; do adb pull "$db/$f" "$OUT/$f" > /dev/null 2>&1 || true; done
+  sqlite3 "$OUT/$name" "SELECT method || ' ' || scheme || '://' || host || path || ' ' || statusCode || ' ' || state || ' ' || COALESCE(appPackage, '-') || ' ' || statusMessage FROM traffic ORDER BY id"
+}
+
+adb root > /dev/null
+adb wait-for-device
+SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+adb install -r "$APK"
+adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2> /dev/null || true
+adb shell appops set $PKG ACTIVATE_VPN allow
+adb logcat -c || true
+adb shell am start -W -n $PKG/.MainActivity
+
+tap "Start capture"
+wait_for_vpn
+
+echo "== Without the CA installed: everything must keep working"
+fetch http://example.com/
+fetch https://example.com/
+captured | tee "$OUT/captured-1.txt"
+grep -q "GET http://example.com/ 200 COMPLETE" "$OUT/captured-1.txt" || fail "HTTP was not recorded"
+grep -q "CONNECT https://example.com" "$OUT/captured-1.txt" || fail "HTTPS connection was not recorded"
+
+echo "== With the CA installed: HTTPS is decrypted"
+tap "Stop capture"
+sleep 3
+adb pull /data/data/$PKG/files/tracap-ca.p12 "$OUT/ca.p12" > /dev/null
+openssl pkcs12 -in "$OUT/ca.p12" -nokeys -passin pass:tracap-local -legacy -out "$OUT/ca.pem" 2> /dev/null ||
+  openssl pkcs12 -in "$OUT/ca.p12" -nokeys -passin pass:tracap-local -out "$OUT/ca.pem"
+rm "$OUT/ca.p12"
+openssl x509 -in "$OUT/ca.pem" -out "$OUT/ca.crt"
+hash=$(openssl x509 -in "$OUT/ca.crt" -noout -subject_hash_old)
+adb shell mkdir -p /data/misc/user/0/cacerts-added
+adb push "$OUT/ca.crt" "/data/misc/user/0/cacerts-added/$hash.0" > /dev/null
+adb shell "chown -R system:system /data/misc/user/0/cacerts-added; chmod 755 /data/misc/user/0/cacerts-added; chmod 644 /data/misc/user/0/cacerts-added/$hash.0; restorecon -R /data/misc/user/0"
+adb shell am force-stop $PKG
+adb shell am start -W -n $PKG/.MainActivity
+tap "Start capture"
+wait_for_vpn
+# Android 7's own TLS library cannot parse the newest TLS 1.3 hellos, so use one of its era there.
+[ "$SDK" -lt 29 ] && tls=(--tls-max 1.2) || tls=()
+fetch https://example.com/ --cacert "$OUT/ca.crt" "${tls[@]}"
+# This client does not trust the CA: its first request may fail, but retries must pass through.
+fetch https://www.wikipedia.org/
+captured | tee "$OUT/captured-2.txt"
+grep -q "GET https://example.com/ 200 COMPLETE" "$OUT/captured-2.txt" || fail "HTTPS was not decrypted"
+grep -q "CONNECT https://www.wikipedia.org .*Not decrypted" "$OUT/captured-2.txt" || fail "untrusting app was not passed through"
+
+tap "Traffic"
+sleep 2
+adb exec-out screencap -p > "$OUT/traffic.png"
+tap "Search host"
+adb shell input text example.com
+tap '200"'
+sleep 2
+adb exec-out screencap -p > "$OUT/detail.png"
+adb shell input keyevent BACK
+sleep 1
+tap "Settings"
+sleep 2
+adb exec-out screencap -p > "$OUT/settings.png"
+tap "Home"
+sleep 1
+adb exec-out screencap -p > "$OUT/home.png"
+tap "Stop capture"
+sleep 3
+fetch http://example.com/
+
+echo "== A newer release is offered, downloaded and handed to the installer"
+size=$(stat -c %s "$APK")
+cp "$APK" "$OUT/update.apk"
+echo "{\"tag_name\":\"v99.0.0\",\"body\":\"Test release\",\"assets\":[{\"name\":\"update.apk\",\"size\":$size,\"browser_download_url\":\"http://10.0.2.2:8099/update.apk\"}]}" > "$OUT/latest.json"
+python3 -m http.server 8099 --directory "$OUT" > /dev/null 2>&1 &
+server=$!
+adb shell appops set $PKG REQUEST_INSTALL_PACKAGES allow || true
+adb shell am force-stop $PKG
+adb shell am start -W -n $PKG/.MainActivity --es updateUrl http://10.0.2.2:8099/latest.json
+wait_for_text "Tracap 99.0.0 is out"
+adb exec-out screencap -p > "$OUT/update.png"
+tap "Update now"
+installer=
+for _ in $(seq 30); do
+  if adb shell dumpsys activity activities | grep -iE "resumed.*packageinstaller" > /dev/null; then installer=yes; break; fi
+  sleep 1
+done
+adb exec-out screencap -p > "$OUT/installer.png"
+kill $server
+rm "$OUT/update.apk"
+[ -n "$installer" ] || fail "the system installer did not open"
+
+adb logcat -d > "$OUT/logcat.txt"
+if grep -E "FATAL EXCEPTION" -A 12 "$OUT/logcat.txt" | grep -q "$PKG"; then fail "the app crashed"; fi
+echo "PASS"

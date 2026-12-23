@@ -3,6 +3,7 @@ package com.tracap.app.ui.screens.settings
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.tracap.app.update.Updater
 import com.tracap.core.cert.CertificateManager
 import com.tracap.core.proxy.ProxyChain
 import com.tracap.core.root.OperationLog
@@ -26,6 +27,7 @@ class SettingsViewModel @Inject constructor(
     private val rootManager: RootManager,
     private val proxyChain: ProxyChain,
     private val vpnManager: VpnManager,
+    private val updater: Updater,
 ) : ViewModel() {
 
     val rootStatus: StateFlow<RootDetector.RootStatus> = rootManager.status
@@ -37,6 +39,11 @@ class SettingsViewModel @Inject constructor(
 
     private val _rootMessage = MutableStateFlow<String?>(null)
     val rootMessage: StateFlow<String?> = _rootMessage
+
+    private val _certMessage = MutableStateFlow<String?>(null)
+    val certMessage: StateFlow<String?> = _certMessage
+
+    fun checkForUpdates() = updater.check(manual = true)
 
     init { viewModelScope.launch { rootManager.refreshStatus() } }
 
@@ -64,9 +71,18 @@ class SettingsViewModel @Inject constructor(
 
     /** Write the CA certificate to a shareable file and return its path. */
     fun exportCaCertificate(): File {
-        val file = File(context.cacheDir, "tracap-ca.pem")
+        val file = File(context.cacheDir, "tracap-ca.crt")
         file.writeText(certManager.caCertificatePem())
         return file
+    }
+
+    /** Save the CA certificate where the user chose, for installing it from system settings. */
+    fun saveCaCertificate(target: android.net.Uri) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.openOutputStream(target)?.use { it.write(certManager.caCertificatePem().toByteArray()) }
+                ?: error("cannot open file")
+        }.onSuccess { _certMessage.value = "Saved. Now install it from system settings." }
+            .onFailure { _certMessage.value = "Could not save the certificate: ${it.message}" }
     }
 
     fun installSystemCa() = viewModelScope.launch {

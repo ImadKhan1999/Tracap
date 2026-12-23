@@ -22,11 +22,17 @@ class ProxyChain {
 
     @Volatile var upstream: UpstreamProxy = UpstreamProxy.None
 
-    /** Open a connection to [targetHost]:[targetPort] honoring the configured upstream. */
-    fun connect(targetHost: String, targetPort: Int, connectTimeoutMs: Int = 15_000): Socket {
+    /**
+     * Open a connection to [targetHost]:[targetPort] honoring the configured upstream. A direct
+     * connection uses [resolvedAddress] when known, so it reaches the server the app chose.
+     */
+    fun connect(
+        targetHost: String, targetPort: Int, resolvedAddress: String? = null, connectTimeoutMs: Int = 15_000,
+    ): Socket {
         return when (val up = upstream) {
             is UpstreamProxy.None -> Socket().apply {
-                connect(InetSocketAddress(targetHost, targetPort), connectTimeoutMs)
+                connect(InetSocketAddress(resolvedAddress ?: targetHost, targetPort), connectTimeoutMs)
+                tcpNoDelay = true
             }
             is UpstreamProxy.Http -> httpConnect(up.host, up.port, targetHost, targetPort, up.user, up.pass, connectTimeoutMs)
             is UpstreamProxy.Socks5 -> socks5(up.host, up.port, targetHost, targetPort, up.user, up.pass, connectTimeoutMs)
@@ -42,7 +48,7 @@ class ProxyChain {
         val out: OutputStream = socket.getOutputStream()
         val sb = StringBuilder("CONNECT $host:$port HTTP/1.1\r\nHost: $host:$port\r\n")
         if (user != null) {
-            val token = android.util.Base64.encodeToString("$user:${pass ?: ""}".toByteArray(), android.util.Base64.NO_WRAP)
+            val token = org.bouncycastle.util.encoders.Base64.toBase64String("$user:${pass ?: ""}".toByteArray())
             sb.append("Proxy-Authorization: Basic $token\r\n")
         }
         sb.append("\r\n")

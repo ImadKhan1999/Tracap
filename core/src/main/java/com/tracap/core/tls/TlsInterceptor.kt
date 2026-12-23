@@ -2,30 +2,55 @@ package com.tracap.core.tls
 
 import com.tracap.core.cert.CertificateManager
 import com.tracap.data.model.TlsInfo
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.jsse.provider.BouncyCastleJsseProvider
+import org.bouncycastle.tls.crypto.impl.jcajce.JcaTlsCryptoProvider
 import java.net.Socket
 import java.security.KeyStore
+import java.security.Provider
 import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
-import javax.net.ssl.TrustManager
-import javax.net.ssl.X509TrustManager
 
 /**
  * Performs TLS MITM for authorized interception: presents a dynamically generated
  * leaf certificate (signed by the Tracap root CA) to the client, and opens a real
  * TLS connection upstream. Supports TLS 1.2 and TLS 1.3.
  */
-class TlsInterceptor(private val certManager: CertificateManager) {
+class TlsInterceptor(
+    private val certManager: CertificateManager,
+    private val upstreamFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+    private val serverProvider: Provider? = null,
+) {
+    private val serverContexts = ConcurrentHashMap<String, SSLContext>()
+
 
     companion object {
+        /**
+         * TLS implemented by the bundled BouncyCastle instead of the operating system. Android 7's
+         * own library fails every handshake when it acts as a server.
+         */
+        fun bundledProvider(): Provider = BouncyCastleJsseProvider(
+            false, JcaTlsCryptoProvider().setProvider(BouncyCastleProvider()),
+        )
+
         private val PROTOCOLS = arrayOf("TLSv1.3", "TLSv1.2")
     }
 
     /** Wrap an accepted client socket in a server-side TLS socket impersonating [host]. */
     fun serverSocketFor(host: String, plain: Socket): SSLSocket {
+        val ctx = serverContexts.getOrPut(host) { createServerContext(host) }
+        val socket = ctx.socketFactory.createSocket(plain, host, plain.port, true) as SSLSocket
+        socket.useClientMode = false
+        socket.enabledProtocols = PROTOCOLS.filter { it in socket.supportedProtocols }.toTypedArray()
+        return socket
+    }
+
+    private fun createServerContext(host: String): SSLContext {
         val leaf = certManager.leafFor(host)
         val keyStore = KeyStore.getInstance("PKCS12").apply {
             load(null, null)
@@ -34,19 +59,18 @@ class TlsInterceptor(private val certManager: CertificateManager) {
                 arrayOf<X509Certificate>(leaf.certificate, certManager.caCertificate),
             )
         }
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        val kmf = if (serverProvider != null) KeyManagerFactory.getInstance("PKIX", serverProvider)
+        else KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         kmf.init(keyStore, CharArray(0))
-        val ctx = SSLContext.getInstance("TLS")
+        val ctx = if (serverProvider != null) SSLContext.getInstance("TLS", serverProvider)
+        else SSLContext.getInstance("TLS")
         ctx.init(kmf.keyManagers, null, null)
-        val socket = ctx.socketFactory.createSocket(plain, host, plain.port, true) as SSLSocket
-        socket.useClientMode = false
-        socket.enabledProtocols = PROTOCOLS.filter { it in socket.supportedProtocols }.toTypedArray()
-        return socket
+        return ctx
     }
 
     /** Open a real upstream TLS connection to [host]:[port], optionally over [tunnel]. */
     fun upstreamSocket(host: String, port: Int, tunnel: Socket? = null): SSLSocket {
-        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val factory = upstreamFactory
         val socket = if (tunnel != null) {
             factory.createSocket(tunnel, host, port, true) as SSLSocket
         } else {
@@ -54,7 +78,9 @@ class TlsInterceptor(private val certManager: CertificateManager) {
         }
         socket.enabledProtocols = PROTOCOLS.filter { it in socket.supportedProtocols }.toTypedArray()
         val params = socket.sslParameters
-        params.serverNames = listOf(SNIHostName(host))
+        if (!isIpAddress(host)) params.serverNames = listOf(SNIHostName(host))
+        // The app only sees our certificate, so the real server's identity must be checked here.
+        params.endpointIdentificationAlgorithm = "HTTPS"
         socket.sslParameters = params
         socket.startHandshake()
         return socket
@@ -88,10 +114,5 @@ class TlsInterceptor(private val certManager: CertificateManager) {
         return md.digest(cert.encoded).joinToString(":") { "%02X".format(it) }
     }
 
-    /** Trust-all manager used ONLY for the upstream leg when the user opts to ignore upstream cert errors. */
-    fun insecureTrustManagers(): Array<TrustManager> = arrayOf(object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-    })
+    private fun isIpAddress(host: String) = host.contains(':') || host.all { it.isDigit() || it == '.' }
 }
