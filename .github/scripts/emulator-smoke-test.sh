@@ -12,6 +12,10 @@ fail() {
   echo "FAIL: $*"
   adb exec-out screencap -p > "$OUT/failure.png" || true
   adb logcat -d > "$OUT/logcat.txt" || true
+  adb shell 'ip addr show tun0; ip rule; ping -c 1 -W 3 example.com' 2>&1 | head -40 || true
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+  adb shell cat /sdcard/ui.xml | grep -oE 'text="[^"]+"' || true
+  grep -iE "tracap|vpn|AndroidRuntime" "$OUT/logcat.txt" | tail -60 || true
   exit 1
 }
 
@@ -40,18 +44,28 @@ wait_for_vpn() {
   fail "the VPN did not start"
 }
 
-# adb runs as root here, so switch to the ordinary shell user, whose traffic goes through the VPN.
+# These images have no TLS client, so requests are made on the host and carried by an nc relay on
+# the device. adb runs as root here; the relay runs as the ordinary shell user, as an app would.
+RELAY=19443
 fetch() {
-  local out
-  if [ -z "$(adb shell 'ls /system/bin/curl 2> /dev/null')" ]; then
-    out=$(adb shell "printf 'GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n' | su 2000 toybox nc -w 20 example.com 80 | head -1" || true)
-    echo "nc example.com -> $out"
-    [[ $out == *" 200 "* ]] || fail "request failed while capturing"
-    return
-  fi
-  out=$(adb shell "su 2000 curl -sS -m 40 -o /dev/null -w '%{http_code} %{size_download}' $* 2>&1" || true)
-  echo "curl $* -> $out"
-  [[ $out == 200* ]] || fail "request failed while capturing: $*"
+  local url=$1 host port out
+  shift
+  host=$(echo "$url" | cut -d/ -f3)
+  port=443
+  [[ $url == http://* ]] && port=80
+  for attempt in 1 2 3; do
+    adb shell "su 2000 toybox nc -l -p $RELAY toybox nc $host $port" > /dev/null 2>&1 &
+    local relay=$!
+    sleep 1
+    adb forward tcp:$RELAY tcp:$RELAY > /dev/null
+    out=$(curl -sS -m 30 -o /dev/null -w '%{http_code}' --http1.1 --connect-to "::127.0.0.1:$RELAY" "$@" "$url" 2>&1 || true)
+    kill $relay 2> /dev/null || true
+    adb shell 'pkill -f "nc -l"' > /dev/null 2>&1 || true
+    echo "$url $* (attempt $attempt) -> $out"
+    [[ $out == 200 ]] && return
+    sleep 2
+  done
+  fail "request failed: $url"
 }
 
 captured() {
@@ -64,7 +78,6 @@ captured() {
 
 adb root > /dev/null
 adb wait-for-device
-SDK=$(adb shell getprop ro.build.version.sdk | tr -d "\r")
 adb install -r "$APK"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2> /dev/null || true
 adb shell appops set $PKG ACTIVATE_VPN allow
@@ -76,19 +89,9 @@ wait_for_vpn
 
 echo "== Without the CA installed: everything must keep working"
 fetch http://example.com/
-[ "$SDK" -ge 29 ] && fetch https://example.com/
+fetch https://example.com/
 captured | tee "$OUT/captured-1.txt"
 grep -q "GET http://example.com/ 200 COMPLETE" "$OUT/captured-1.txt" || fail "HTTP was not recorded"
-if [ "$SDK" -lt 29 ]; then
-  # These images have no curl for the HTTPS checks; make sure stopping works and nothing crashed.
-  tap "Stop capture"
-  sleep 3
-  fetch
-  adb logcat -d > "$OUT/logcat.txt"
-  if grep "FATAL EXCEPTION" -A 12 "$OUT/logcat.txt" | grep -q "$PKG"; then fail "the app crashed"; fi
-  echo "PASS"
-  exit
-fi
 grep -q "CONNECT https://example.com" "$OUT/captured-1.txt" || fail "HTTPS connection was not recorded"
 
 echo "== With the CA installed: HTTPS is decrypted"
@@ -103,17 +106,16 @@ hash=$(openssl x509 -in "$OUT/ca.crt" -noout -subject_hash_old)
 adb shell mkdir -p /data/misc/user/0/cacerts-added
 adb push "$OUT/ca.crt" "/data/misc/user/0/cacerts-added/$hash.0" > /dev/null
 adb shell "chown -R system:system /data/misc/user/0/cacerts-added; chmod 755 /data/misc/user/0/cacerts-added; chmod 644 /data/misc/user/0/cacerts-added/$hash.0; restorecon -R /data/misc/user/0"
-adb push "$OUT/ca.crt" /data/local/tmp/ca.crt > /dev/null
 adb shell am force-stop $PKG
 adb shell am start -W -n $PKG/.MainActivity
 tap "Start capture"
 wait_for_vpn
-fetch --cacert /data/local/tmp/ca.crt https://example.com/
-# This client does not trust the CA: its first request may fail, later ones must pass through.
-adb shell "su 2000 curl -s -m 20 -o /dev/null https://www.wikipedia.org/" || true
+fetch https://example.com/ --cacert "$OUT/ca.crt"
+# This client does not trust the CA: its first request may fail, but retries must pass through.
 fetch https://www.wikipedia.org/
 captured | tee "$OUT/captured-2.txt"
 grep -q "GET https://example.com/ 200 COMPLETE" "$OUT/captured-2.txt" || fail "HTTPS was not decrypted"
+grep -q "CONNECT https://www.wikipedia.org .*Not decrypted" "$OUT/captured-2.txt" || fail "untrusting app was not passed through"
 
 tap "Traffic"
 sleep 2
