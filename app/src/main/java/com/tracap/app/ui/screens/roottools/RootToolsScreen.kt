@@ -71,6 +71,8 @@ fun RootToolsScreen(navController: NavHostController, viewModel: RootToolsViewMo
                 buildString {
                     append("Device rooted: ${rootStatus.isRooted}")
                     if (rootStatus.hasMagisk) append(" · Magisk")
+                    if (rootStatus.hasKernelSu) append(" · KernelSU")
+                    if (rootStatus.hasApatch) append(" · APatch")
                     if (rootStatus.suReachable) append(" · su OK")
                 },
                 style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,

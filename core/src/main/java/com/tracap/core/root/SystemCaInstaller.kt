@@ -56,6 +56,7 @@ class SystemCaInstaller(
 
         // Stage every file in app-private storage first (no root needed), then copy into the
         // module directory with whitelisted commands only.
+        cacheDir.mkdirs()
         val stagedCert = File(cacheDir, caFileName).apply { writeText(pem) }
         val stagedProp = File(cacheDir, "module.prop").apply { writeText(MODULE_PROP) }
         val stagedService = File(cacheDir, "service.sh").apply { writeText(SERVICE_SH) }

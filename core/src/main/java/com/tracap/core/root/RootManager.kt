@@ -1,6 +1,7 @@
 package com.tracap.core.root
 
 import android.content.Context
+import android.os.Build
 import com.tracap.core.cert.CertificateManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,7 +41,7 @@ class RootManager(
         stageDir = { File(context.cacheDir, "tracap-pinning") },
     )
 
-    private val _status = MutableStateFlow(RootDetector.RootStatus(false, false, false, false))
+    private val _status = MutableStateFlow(RootDetector.RootStatus(isRooted = false, hasSuBinary = false, hasMagisk = false, suReachable = false))
     val status: StateFlow<RootDetector.RootStatus> = _status
 
     private val _rootFeaturesEnabled = MutableStateFlow(false)
@@ -54,13 +55,21 @@ class RootManager(
 
     private fun gateOpen(): Boolean = _status.value.isRooted && _rootFeaturesEnabled.value
 
-    /** Install the MITM CA systemlessly; silently returns a non-root fallback flag on failure. */
+    /** Install the MITM CA systemlessly; falls back to live bind-mount, then reports failure. */
     suspend fun installSystemCa(): Outcome {
         if (!gateOpen()) return Outcome.NotEligible
-        return runCatching {
-            val result = systemCaInstaller.installSystemless(File(context.cacheDir, "tracap-ca"))
-            if (result.success) Outcome.Success(result.detail) else Outcome.FellBack(result.detail)
-        }.getOrElse { Outcome.FellBack(it.message ?: "install failed") }
+        val cacheDir = File(context.cacheDir, "tracap-ca")
+        val systemless = runCatching {
+            systemCaInstaller.installSystemless(cacheDir)
+        }.getOrNull()
+        if (systemless?.success == true) return Outcome.Success(systemless.detail)
+
+        val direct = runCatching {
+            systemCaInstaller.installDirect(Build.VERSION.SDK_INT, cacheDir)
+        }.getOrNull()
+        if (direct?.success == true) return Outcome.Success(direct.detail)
+
+        return Outcome.FellBack(direct?.detail ?: systemless?.detail ?: "install failed")
     }
 
     suspend fun uninstallSystemCa(): Boolean =
