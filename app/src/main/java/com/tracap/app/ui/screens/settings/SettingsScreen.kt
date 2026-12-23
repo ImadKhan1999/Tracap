@@ -1,7 +1,5 @@
 package com.tracap.app.ui.screens.settings
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
@@ -44,56 +41,26 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
     val context = LocalContext.current
     val rootStatus by viewModel.rootStatus.collectAsStateWithLifecycle()
     val rootEnabled by viewModel.rootFeaturesEnabled.collectAsStateWithLifecycle()
-    val config by viewModel.config.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
     val opLog by viewModel.operationLog.collectAsStateWithLifecycle()
     val message by viewModel.rootMessage.collectAsStateWithLifecycle()
 
-    val certMessage by viewModel.certMessage.collectAsStateWithLifecycle()
-    val saveCa = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/x-x509-ca-cert"),
-    ) { uri -> uri?.let(viewModel::saveCaCertificate) }
-
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { padding ->
-        LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-
+        LazyColumn(
+            Modifier.fillMaxSize().padding(padding).padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             item { SectionTitle("Capture") }
-            item {
-                ToggleRow("Decrypt HTTPS (TLS MITM)", config.sslDecryptEnabled, viewModel::setSslDecrypt)
-            }
-            item {
-                ToggleRow("Per-app filtering", config.perAppFilterEnabled, viewModel::setPerAppFilter)
-            }
+            item { ToggleRow("Decrypt HTTPS (TLS MITM)", settings.sslDecryptEnabled, viewModel::setSslDecrypt) }
+            item { NavRow("Per-app filter", if (settings.perAppFilterEnabled) "On" else "Off") { navController.navigate(Routes.APP_FILTER) } }
+            item { NavRow("Certificate setup") { navController.navigate(Routes.CERTIFICATE) } }
 
-            item { SectionTitle("Certificate") }
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("To decrypt HTTPS, save the Tracap CA, then in system settings search for \"CA certificate\" and install the saved file. Restart capture afterwards. Only apps that trust user certificates can be decrypted; others are passed through.",
-                            style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { saveCa.launch("tracap-ca.crt") }) { Text("Save CA certificate") }
-                        certMessage?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                        OutlinedButton(onClick = {
-                            val file = viewModel.exportCaCertificate()
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                type = "application/x-x509-ca-cert"
-                                putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(android.content.Intent.createChooser(intent, "Export Tracap CA"))
-                        }) { Text("Share CA certificate") }
-                    }
-                }
-            }
-
-            item { SectionTitle("Proxy chain") }
-            item {
-                Text("Forward captured traffic through an upstream HTTP, SOCKS5, or Tor proxy. Configure under advanced build; defaults to direct.",
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 4.dp))
-            }
+            item { SectionTitle("Traffic rules") }
+            item { NavRow("Breakpoints") { navController.navigate(Routes.BREAKPOINT) } }
+            item { NavRow("Rewrite rules") { navController.navigate(Routes.REWRITE) } }
+            item { NavRow("Mock responses") { navController.navigate(Routes.MOCK) } }
+            item { NavRow("Scripting") { navController.navigate(Routes.SCRIPT) } }
+            item { NavRow("Highlight rules") { navController.navigate(Routes.HIGHLIGHT) } }
 
             item { SectionTitle("Root features") }
             item {
@@ -107,10 +74,12 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
                             },
                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
                         )
-                        Text("Root features are reversible, logged, and fall back silently on failure. They never write to /system directly, touch SELinux, or modify system partitions.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        ToggleRow("Enable root features", rootEnabled, viewModel::setRootFeaturesEnabled,
-                            enabled = rootStatus.isRooted)
+                        Text(
+                            "Root features are reversible, logged, and fall back silently on failure. They never write " +
+                                "to /system directly, touch SELinux, or modify system partitions.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        ToggleRow("Enable root features", rootEnabled, viewModel::setRootFeaturesEnabled, enabled = rootStatus.isRooted)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(onClick = viewModel::installSystemCa, enabled = rootEnabled) { Text("Install system CA") }
                             OutlinedButton(onClick = viewModel::uninstallSystemCa, enabled = rootEnabled) { Text("Remove") }
@@ -123,15 +92,18 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
                     }
                 }
             }
+            item { NavRow("Pinning bypass & root capture") { navController.navigate(Routes.ROOT_TOOLS) } }
             if (opLog.isNotEmpty()) {
                 item { SectionTitle("System modification log") }
                 items(opLog.reversed()) { entry ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                         Column(Modifier.weight(1f)) {
                             Text(entry.description, style = MaterialTheme.typography.bodySmall)
-                            Text(if (entry.undone) "undone" else if (entry.success) "applied" else "failed",
+                            Text(
+                                if (entry.undone) "undone" else if (entry.success) "applied" else "failed",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         if (entry.undoCommand != null && !entry.undone && entry.success) {
                             TextButton(onClick = { viewModel.undo(entry.id) }) { Text("Undo") }
@@ -143,7 +115,6 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
             item { SectionTitle("More tools") }
             item { NavRow("Composer") { navController.navigate(Routes.COMPOSER) } }
             item { NavRow("Diff requests") { navController.navigate(Routes.DIFF) } }
-            item { NavRow("Highlight rules") { navController.navigate(Routes.HIGHLIGHT) } }
             item { NavRow("Sessions") { navController.navigate(Routes.SESSIONS) } }
             item { HorizontalDivider(Modifier.padding(vertical = 12.dp)) }
             item { SectionTitle("About") }
@@ -163,8 +134,10 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(top = 12.dp, start = 4.dp))
+    Text(
+        text, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(top = 12.dp, start = 4.dp),
+    )
 }
 
 @Composable
@@ -177,9 +150,10 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NavRow(label: String, onClick: () -> Unit) {
+private fun NavRow(label: String, trailing: String? = null, onClick: () -> Unit) {
     ListItem(
         headlineContent = { Text(label) },
+        trailingContent = trailing?.let { { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
         modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp).clickable(onClick = onClick),
     )
 }
