@@ -116,13 +116,6 @@ wait_for_vpn
 fetch https://example.com/ --cacert "$OUT/ca.crt" "${tls[@]}"
 # This client does not trust the CA: its first request may fail, but retries must pass through.
 fetch https://www.wikipedia.org/
-if [ "$SDK" -lt 29 ]; then # DIAG
-  (fetch https://www.google.com/ --cacert "$OUT/ca.crt" --curves P-256 --tls-max 1.2)
-  (fetch https://www.python.org/ --cacert "$OUT/ca.crt" --tls-max 1.2 --ciphers ECDHE-RSA-AES128-GCM-SHA256)
-  (fetch https://www.debian.org/ --cacert "$OUT/ca.crt" --tls-max 1.2 --no-alpn)
-  (fetch https://www.gnu.org/ --cacert "$OUT/ca.crt" --tls-max 1.2 --no-sessionid --sigalgs rsa_pkcs1_sha256)
-  (fetch https://www.kernel.org/ --cacert "$OUT/ca.crt" --curves P-256 --tls-max 1.2 --no-alpn --ciphers AES128-SHA)
-fi
 captured | tee "$OUT/captured-2.txt"
 grep -q "GET https://example.com/ 200 COMPLETE" "$OUT/captured-2.txt" || fail "HTTPS was not decrypted"
 grep -q "CONNECT https://www.wikipedia.org .*Not decrypted" "$OUT/captured-2.txt" || fail "untrusting app was not passed through"
@@ -147,5 +140,4 @@ fetch http://example.com/
 
 adb logcat -d > "$OUT/logcat.txt"
 if grep -E "FATAL EXCEPTION" -A 12 "$OUT/logcat.txt" | grep -q "$PKG"; then fail "the app crashed"; fi
-for f in home traffic detail settings; do echo "PNG $f"; base64 -w 4000 "$OUT/$f.png"; echo ENDPNG; done # DIAG
 echo "PASS"
