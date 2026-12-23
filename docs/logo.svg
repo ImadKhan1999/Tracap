@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="150 130 740 740" role="img" aria-label="Tracap logo">
+  <defs>
+    <linearGradient id="lens" gradientUnits="userSpaceOnUse" x1="300" y1="250" x2="740" y2="760"><stop stop-color="#38BDF8"/><stop offset="1" stop-color="#0066FF"/></linearGradient>
+    <linearGradient id="signal" gradientUnits="userSpaceOnUse" x1="280" y1="250" x2="760" y2="820"><stop stop-color="#00FFC2"/><stop offset="1" stop-color="#00D285"/></linearGradient>
+  </defs>
+  <path d="M 660 660 L 790 790" stroke="url(#lens)" stroke-width="92" stroke-linecap="round"/>
+  <circle cx="470" cy="470" r="240" fill="#0B1526" stroke="url(#lens)" stroke-width="68"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 330 480 L 400 480 L 445 370 L 510 580 L 555 480 L 612 480" stroke="#00FFC2" stroke-opacity=".2" stroke-width="60"/>
+    <path d="M 330 480 L 400 480 L 445 370 L 510 580 L 555 480 L 612 480" stroke="url(#signal)" stroke-width="36"/>
+  </g>
+  <circle cx="780" cy="240" r="64" fill="#00FFC2" fill-opacity=".22"/>
+  <circle cx="780" cy="240" r="46" fill="#00FFC2"/>
+  <circle cx="780" cy="240" r="20" fill="#fff"/>
+</svg>
