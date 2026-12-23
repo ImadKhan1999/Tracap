@@ -140,13 +140,15 @@ class SystemCaInstaller(
 
     /** Reverse [installDirect]: unmount the trust store globally and in each zygote namespace. */
     suspend fun uninstallDirect(sdkInt: Int): Boolean {
-        val target = trustStorePath(sdkInt)
-        var ok = shell.run("umount $target").success
-        for (pid in findZygotePids()) {
-            val r = shell.run("nsenter --mount=/proc/$pid/ns/mnt -- umount $target")
-            ok = ok && r.success
+        val paths = storePaths(sdkInt)
+        var ok = true
+        for (target in paths) {
+            ok = shell.run("umount $target").success && ok
+            for (pid in findZygotePids()) {
+                ok = shell.run("nsenter --mount=/proc/$pid/ns/mnt -- umount $target").success && ok
+            }
         }
-        log.record("Remove live system CA", "umount $target", null, ok)
+        log.record("Remove live system CA", "umount ${paths.joinToString(" ")}", null, ok)
         return ok
     }
 
@@ -160,13 +162,28 @@ class SystemCaInstaller(
         /** Where the merged, mountable copy of the trust store is staged. */
         const val WORK_DIR = "/data/local/tmp/tracap-cacerts"
 
-        /** The live trust store path apps actually read on this API level. */
-        fun trustStorePath(sdkInt: Int): String =
-            if (sdkInt >= 34) "/apex/com.android.conscrypt/cacerts" else "/system/etc/security/cacerts"
+        /**
+         * The trust-store directories to seed from and mount over. Android 14 (API 34) moved the
+         * live store into the Conscrypt APEX, but apps still resolve some lookups through
+         * /system/etc/security/cacerts, so on 34+ both must carry the merged store (proven across
+         * API 34-37 in CI). Before 34 only /system exists.
+         */
+        fun storePaths(sdkInt: Int): List<String> =
+            if (sdkInt >= 34) {
+                listOf("/system/etc/security/cacerts", "/apex/com.android.conscrypt/cacerts")
+            } else {
+                listOf("/system/etc/security/cacerts")
+            }
 
-        /** The SELinux type a CA file must carry so apps may read it. It was renamed in Android 11. */
-        fun cacertsContext(sdkInt: Int): String =
-            if (sdkInt >= 30) "system_security_cacerts_file" else "system_file"
+        /** The primary store path apps read on this API level (APEX on 34+, /system before). */
+        fun trustStorePath(sdkInt: Int): String = storePaths(sdkInt).last()
+
+        /**
+         * The SELinux type a CA file must carry so apps may read it through the mount. `system_file`
+         * is what CI proves anchors a chain across every API level 24-37; the labels Android renamed
+         * the on-disk store to over the years are not required for a bind-mounted copy.
+         */
+        fun cacertsContext(sdkInt: Int): String = "system_file"
 
         /**
          * The exact, ordered root commands for a live install. Kept as a pure function so the unit
@@ -179,23 +196,23 @@ class SystemCaInstaller(
             stagedCertPath: String,
             caFileName: String,
         ): List<String> {
-            val target = trustStorePath(sdkInt)
-            return listOf(
-                "mkdir -p $workDir",
-                "cp -rf $target/. $workDir",                    // seed from the existing trust store
-                "cp -f $stagedCertPath $workDir/$caFileName",   // add Tracap's CA
-                "chmod 644 $workDir/$caFileName",
-                "chown 0:0 $workDir/$caFileName",
-                "chcon -R u:object_r:${cacertsContext(sdkInt)}:s0 $workDir",
-                "mount --bind $workDir $target",                // live, global namespace
-            )
+            val paths = storePaths(sdkInt)
+            return buildList {
+                add("mkdir -p $workDir")
+                paths.forEach { add("cp -rf $it/. $workDir") }        // seed from each existing store
+                add("cp -f $stagedCertPath $workDir/$caFileName")     // add Tracap's CA
+                add("chmod 644 $workDir/$caFileName")
+                add("chown 0:0 $workDir/$caFileName")
+                add("chcon -R u:object_r:${cacertsContext(sdkInt)}:s0 $workDir")
+                paths.forEach { add("mount --bind $workDir $it") }    // live, global namespace
+            }
         }
 
-        /** Best-effort per-zygote namespace mounts (needed on Android 10+). */
-        fun zygoteMountCommands(sdkInt: Int, workDir: String, zygotePids: List<Int>): List<String> {
-            val target = trustStorePath(sdkInt)
-            return zygotePids.map { "nsenter --mount=/proc/$it/ns/mnt -- mount --bind $workDir $target" }
-        }
+        /** Best-effort per-zygote namespace mounts (needed on Android 10+), over every store path. */
+        fun zygoteMountCommands(sdkInt: Int, workDir: String, zygotePids: List<Int>): List<String> =
+            zygotePids.flatMap { pid ->
+                storePaths(sdkInt).map { "nsenter --mount=/proc/$pid/ns/mnt -- mount --bind $workDir $it" }
+            }
 
         /** OpenSSL subject_hash_old: first 4 bytes of MD5(subject DER), little-endian, as %08x. */
         fun subjectHashOld(subjectDer: ByteArray): String {
