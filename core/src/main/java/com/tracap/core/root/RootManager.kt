@@ -30,7 +30,15 @@ class RootManager(
 ) {
     val systemCaInstaller = SystemCaInstaller(shell, log, certManager)
     val iptablesCapture = IptablesCapture(shell, log)
-    val certPinningBypass = CertPinningBypass(shell, log)
+    val certPinningBypass = CertPinningBypass(
+        shell, log,
+        unpinningScript = {
+            runCatching {
+                context.assets.open("tracap/unpinning.js").bufferedReader().use { it.readText() }
+            }.getOrNull()
+        },
+        stageDir = { File(context.cacheDir, "tracap-pinning") },
+    )
 
     private val _status = MutableStateFlow(RootDetector.RootStatus(false, false, false, false))
     val status: StateFlow<RootDetector.RootStatus> = _status
@@ -57,6 +65,18 @@ class RootManager(
 
     suspend fun uninstallSystemCa(): Boolean =
         gateOpen() && runCatching { systemCaInstaller.uninstall() }.getOrDefault(false)
+
+    /** Install the MITM CA into the live trust store now (no reboot); falls back on failure. */
+    suspend fun installSystemCaDirect(sdkInt: Int): Outcome {
+        if (!gateOpen()) return Outcome.NotEligible
+        return runCatching {
+            val result = systemCaInstaller.installDirect(sdkInt, File(context.cacheDir, "tracap-ca"))
+            if (result.success) Outcome.Success(result.detail) else Outcome.FellBack(result.detail)
+        }.getOrElse { Outcome.FellBack(it.message ?: "install failed") }
+    }
+
+    suspend fun uninstallSystemCaDirect(sdkInt: Int): Boolean =
+        gateOpen() && runCatching { systemCaInstaller.uninstallDirect(sdkInt) }.getOrDefault(false)
 
     /** Start iptables-based capture; on any failure, cleans up and signals fallback to VPN. */
     suspend fun startIptablesCapture(proxyPort: Int): Outcome {

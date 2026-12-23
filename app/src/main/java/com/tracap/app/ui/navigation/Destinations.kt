@@ -20,6 +20,13 @@ object Routes {
     const val HIGHLIGHT = "highlight"
     const val SESSIONS = "sessions"
     const val SETTINGS = "settings"
+    const val REWRITE = "rewrite"
+    const val MOCK = "mock"
+    const val BREAKPOINT = "breakpoint"
+    const val SCRIPT = "script"
+    const val APP_FILTER = "app_filter"
+    const val CERTIFICATE = "certificate"
+    const val ROOT_TOOLS = "root_tools"
 
     fun trafficDetail(id: Long) = "traffic/$id"
 }
