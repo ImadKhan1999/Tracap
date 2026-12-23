@@ -171,6 +171,8 @@ adb reverse tcp:$SYSPORT tcp:$SYSPORT > /dev/null
 sleep 1
 
 start_app() { adb shell am force-stop $PKG; adb shell am start -n $PKG/.MainActivity > /dev/null; sleep 2; }
+# Run a root command without aborting the script, logging its exit code.
+run_root() { if adb shell "$1"; then echo "--- diag rc=0: $1"; else echo "--- diag rc=$?: $1"; fi; }
 # Probe the running app (default trust) via the debug receiver.
 probe_running() {
   adb logcat -c
@@ -196,23 +198,29 @@ if [ "$SDK" -ge 34 ]; then target=/apex/com.android.conscrypt/cacerts; else targ
 if [ "$SDK" -ge 30 ]; then ctx=system_security_cacerts_file; else ctx=system_file; fi
 WORK=/data/local/tmp/tracap-cacerts
 adb push "$OUT/ca.crt" "/data/local/tmp/$caname" > /dev/null
-adb shell "mkdir -p $WORK"
-adb shell "cp -rf $target/. $WORK"
-adb shell "cp -f /data/local/tmp/$caname $WORK/$caname"
-adb shell "chmod 644 $WORK/$caname; chown 0:0 $WORK/$caname"
-adb shell "chcon -R u:object_r:$ctx:s0 $WORK" 2> /dev/null || true
-adb shell "mount --bind $WORK $target"
+adb logcat -c
+run_root "mkdir -p $WORK"
+run_root "cp -rf $target/. $WORK"
+run_root "cp -f /data/local/tmp/$caname $WORK/$caname"
+run_root "chmod 644 $WORK/$caname"
+run_root "chown 0:0 $WORK/$caname"
+run_root "chcon -R u:object_r:$ctx:s0 $WORK"
+run_root "mount --bind $WORK $target"
 for z in $(adb shell pgrep -f zygote 2> /dev/null | tr -d '\r'); do
   rc=$(adb shell "nsenter --mount=/proc/$z/ns/mnt -- mount --bind $WORK $target > /dev/null 2>&1; echo \$?" | tr -d '\r')
   nsseen=$(adb shell "nsenter --mount=/proc/$z/ns/mnt -- ls $target 2> /dev/null" | tr -d '\r' | grep -c "^$caname")
   echo "--- diag zygote $z: nsenter-mount rc=$rc cert-in-ns=$nsseen"
 done
-echo "--- diag: enforce=$(adb shell getenforce 2>/dev/null | tr -d '\r') nsenter=$(adb shell 'command -v nsenter || echo none' | tr -d '\r')"
+echo "--- diag: enforce=$(adb shell getenforce 2>/dev/null | tr -d '\r') sdk=$SDK ctx=$ctx target=$target"
 
 start_app
 apid=$(adb shell pidof $PKG 2> /dev/null | tr -d '\r' | awk '{print $1}')
 echo "--- diag: app pid=$apid cert-in-app-ns=$(adb shell "nsenter --mount=/proc/$apid/ns/mnt -- ls $target 2> /dev/null" | tr -d '\r' | grep -c "^$caname")"
+# Decisive: can the app's OWN uid/SELinux domain read the CA file through the mount?
+echo "--- diag: app can read cert: $(adb shell "run-as $PKG cat $target/$caname > /dev/null 2>&1 && echo yes || echo no" | tr -d '\r')"
+echo "--- diag: file ctx $(adb shell "ls -Z $target/$caname 2>/dev/null" | tr -d '\r')"
 after=$(probe_running)
+adb logcat -d 2> /dev/null | grep -iE "avc: .*denied.*(cacert|$caname)|denied.*tracap" | tr -d '\r' | sed 's/^/--- diag avc: /' | head -6 || true
 echo "default trust after install: $after"
 kill $tlssrv 2> /dev/null || true
 adb reverse --remove "tcp:$SYSPORT" > /dev/null 2>&1 || true
