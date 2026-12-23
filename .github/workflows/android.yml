@@ -1,10 +1,10 @@
 name: Android
 
-# Every push and pull request is built and tested on emulators. When a push to main carries a
+# Every pull request and push to main is built and tested on emulators. When a push to main carries a
 # versionName that has not been released yet, the signed APK is published as a GitHub release.
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
