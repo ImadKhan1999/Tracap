@@ -114,13 +114,17 @@ class HttpProxyHandler(
     private suspend fun serveTls(client: Socket, target: Target) {
         client.soTimeout = HANDSHAKE_TIMEOUT_MS
         val secure = tls.serverSocketFor(target.host, client)
+        val started = System.nanoTime()
         try {
             secure.startHandshake()
         } catch (e: SSLException) {
             policy.onRejected(target.app, target.host)
             reportRejected(target, e)
             return
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            // A client that resets the connection instead of sending a proper TLS alert.
+            val heldMs = (System.nanoTime() - started) / 1_000_000
+            if (policy.onUnused(target.app, target.host, heldMs)) reportRejected(target, e)
             return
         }
         serveHttp(secure, target, secure = true)
