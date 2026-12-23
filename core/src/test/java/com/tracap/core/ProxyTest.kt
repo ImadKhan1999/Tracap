@@ -153,14 +153,17 @@ class ProxyTest {
                     app.close()
                 }
                 val chunk = ByteArray(8192)
-                while (true) {
-                    val n = app.getInputStream().read(chunk)
-                    if (n < 0) break
-                    flow.onClientBytes(chunk, 0, n)
-                    toProxy.getOutputStream().write(chunk, 0, n)
+                try {
+                    while (true) {
+                        val n = app.getInputStream().read(chunk)
+                        if (n < 0) break
+                        flow.onClientBytes(chunk, 0, n)
+                        toProxy.getOutputStream().write(chunk, 0, n)
+                    }
+                } finally {
+                    flow.onClientEnd()
+                    toProxy.close()
                 }
-                flow.onClientEnd()
-                toProxy.close()
             }
         }
         val socket = trusting(trust).socketFactory.createSocket("127.0.0.1", front.localPort) as SSLSocket

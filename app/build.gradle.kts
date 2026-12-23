@@ -20,8 +20,29 @@ android {
         vectorDrawables { useSupportLibrary = true }
     }
 
+    // The release key is only available to CI; without it the release APK is left unsigned.
+    val releaseKeystore = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storeType = "PKCS12"
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = "tracap"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
+    lint {
+        // Calling an API newer than minSdk crashes older phones, so it must fail release builds.
+        fatal += "NewApi"
+        checkDependencies = true
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
