@@ -5,12 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.tracap.app.data.AppSettings
 import com.tracap.app.data.SettingsStore
+import com.tracap.app.update.Updater
 import com.tracap.core.cert.CertificateManager
 import com.tracap.core.proxy.ProxyChain
 import com.tracap.core.root.OperationLog
 import com.tracap.core.root.RootDetector
 import com.tracap.core.root.RootManager
-import com.tracap.data.model.ThrottleConfig
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.io.File
 import javax.inject.Inject
 
 @HiltViewModel
@@ -28,6 +27,7 @@ class SettingsViewModel @Inject constructor(
     private val rootManager: RootManager,
     private val proxyChain: ProxyChain,
     private val settingsStore: SettingsStore,
+    private val updater: Updater,
 ) : ViewModel() {
 
     val rootStatus: StateFlow<RootDetector.RootStatus> = rootManager.status
@@ -47,6 +47,8 @@ class SettingsViewModel @Inject constructor(
     fun setRootFeaturesEnabled(enabled: Boolean) = rootManager.setRootFeaturesEnabled(enabled)
 
     fun setSslDecrypt(enabled: Boolean) = viewModelScope.launch { settingsStore.setSslDecrypt(enabled) }
+
+    fun checkForUpdates() = updater.check(manual = true)
 
     fun setUpstreamProxy(choice: String, host: String, port: Int) {
         proxyChain.upstream = when (choice) {

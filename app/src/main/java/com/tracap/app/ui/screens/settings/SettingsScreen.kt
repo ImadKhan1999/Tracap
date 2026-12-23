@@ -24,16 +24,21 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
+import com.tracap.app.BuildConfig
+import com.tracap.app.ui.brand.ImadLabsMark
+import com.tracap.app.ui.brand.openImadLabsTelegram
 import com.tracap.app.ui.navigation.Routes
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewModel = hiltViewModel()) {
+    val context = LocalContext.current
     val rootStatus by viewModel.rootStatus.collectAsStateWithLifecycle()
     val rootEnabled by viewModel.rootFeaturesEnabled.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -112,11 +117,16 @@ fun SettingsScreen(navController: NavHostController, viewModel: SettingsViewMode
             item { NavRow("Diff requests") { navController.navigate(Routes.DIFF) } }
             item { NavRow("Sessions") { navController.navigate(Routes.SESSIONS) } }
             item { HorizontalDivider(Modifier.padding(vertical = 12.dp)) }
+            item { SectionTitle("About") }
             item {
-                Text(
-                    "Tracap · HTTP traffic capture & debugging",
-                    style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(bottom = 24.dp),
-                )
+                Card(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ImadLabsMark()
+                        Text("Tracap ${BuildConfig.VERSION_NAME}, made by ImadLabs", style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = viewModel::checkForUpdates) { Text("Check for updates") }
+                        OutlinedButton(onClick = { openImadLabsTelegram(context) }) { Text("Join ImadLabs on Telegram") }
+                    }
+                }
             }
         }
     }

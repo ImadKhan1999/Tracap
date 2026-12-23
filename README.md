@@ -35,11 +35,12 @@ Requires JDK 17, Android SDK (compileSdk 35), minSdk 24.
 
 ## Releases
 
-GitHub Actions builds every pull request and tests it on Android 7, 8, 9, 11 and 14 emulators. To publish a
+GitHub Actions builds every pull request and tests it on Android 7 to 17 emulators. To publish a
 version, raise `versionCode` and `versionName` in `app/build.gradle.kts` and merge to `main`: the
 workflow signs the APK and creates the GitHub release. Signing needs the `SIGNING_KEY` repository
 secret, in the format `<password>:<base64 PKCS12 keystore>`. Keep a backup of that key, because
-Android only installs updates signed with the same one.
+Android only installs updates signed with the same one. Installed copies of Tracap look at the latest release
+when they start and offer it as an in-app update.
 
 ## Safety contract for root features
 
