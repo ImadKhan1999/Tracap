@@ -95,6 +95,10 @@ class DebugReceiver : BroadcastReceiver() {
             val defTm = defFactory.trustManagers.filterIsInstance<X509TrustManager>().first()
             val def = runCatching { defTm.checkServerTrusted(chain, "RSA") }
                 .fold({ "OK" }, { "FAIL:${it.javaClass.simpleName}:${it.message}" })
+            // Leaf alone: forces the store to supply the issuer (findIssuer), as a handshake that
+            // sends only the leaf would. Isolates a findIssuer failure from an anchoring one.
+            val leafOnly = runCatching { defTm.checkServerTrusted(arrayOf(leaf), "RSA") }
+                .fold({ "OK" }, { "FAIL:${it.javaClass.simpleName}:${it.message}" })
             // 2) a store built only from the CA file — proves the chain itself anchors.
             val ks = KeyStore.getInstance(KeyStore.getDefaultType())
             ks.load(null, null)
@@ -104,7 +108,7 @@ class DebugReceiver : BroadcastReceiver() {
             val ksTm = ksFactory.trustManagers.filterIsInstance<X509TrustManager>().first()
             val direct = runCatching { ksTm.checkServerTrusted(chain, "RSA") }
                 .fold({ "OK" }, { "FAIL:${it.javaClass.simpleName}:${it.message}" })
-            Log.i(TAG, "TRACAP_VERIFY default=$def ca-only=$direct")
+            Log.i(TAG, "TRACAP_VERIFY default=$def leaf-only=$leafOnly ca-only=$direct")
         } catch (e: Exception) {
             Log.i(TAG, "TRACAP_VERIFY error=${e.javaClass.simpleName}:${e.message}")
         }
