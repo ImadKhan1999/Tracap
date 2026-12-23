@@ -186,8 +186,12 @@ probe_running() {
   adb shell am broadcast -a com.tracap.app.debug.HTTPS_CHECK -n $PKG/.debug.DebugReceiver \
     --es url "https://localhost:$SYSPORT/" > /dev/null
   for _ in $(seq 12); do
-    line=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_SYSTRUST.*' | tail -1)
-    [ -n "$line" ] && { echo "$line"; return; }
+    line=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -oE 'TRACAP_SYSTRUST [^$]*' | tail -1)
+    if [ -n "$line" ]; then
+      alt=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_SYSTRUST2.*' | tail -1)
+      [ -n "$alt" ] && echo "--- diag: $alt" >&2
+      echo "$line"; return
+    fi
     sleep 1
   done
   echo "TRACAP_SYSTRUST timeout"
