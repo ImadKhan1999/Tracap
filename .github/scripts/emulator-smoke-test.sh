@@ -154,16 +154,20 @@ echo "== System-level CA trust (root): decrypt apps that trust only the system s
 # platform default trust, not user-installed certificates — accept a Tracap-signed certificate.
 # This mirrors exactly the whitelisted command sequence SystemCaInstaller.installDirect() runs
 # (pinned by SystemCaInstallerTest), run here as adb-root since the stock emulator has no app `su`.
+# Extract the CA cert AND key from one fresh pull, so the cert in the store and the key that signs
+# the leaf are the same CA (otherwise the store lists Tracap but the chain can't anchor to it).
 adb pull "/data/data/$PKG/files/tracap-ca.p12" "$OUT/sys-ca.p12" > /dev/null
-openssl pkcs12 -in "$OUT/sys-ca.p12" -nodes -passin pass:tracap-local -legacy -out "$OUT/ca-key.pem" 2> /dev/null ||
-  openssl pkcs12 -in "$OUT/sys-ca.p12" -nodes -passin pass:tracap-local -out "$OUT/ca-key.pem"
+openssl pkcs12 -in "$OUT/sys-ca.p12" -nodes -passin pass:tracap-local -legacy -out "$OUT/ca-full.pem" 2> /dev/null ||
+  openssl pkcs12 -in "$OUT/sys-ca.p12" -nodes -passin pass:tracap-local -out "$OUT/ca-full.pem"
 rm "$OUT/sys-ca.p12"
-caname=$(openssl x509 -in "$OUT/ca.crt" -noout -subject_hash_old)
-# A leaf for localhost signed by the Tracap CA, served from the host and reached over adb reverse.
+openssl x509 -in "$OUT/ca-full.pem" -out "$OUT/ca-store.crt"
+echo "--- diag ca match: store=$(openssl x509 -in "$OUT/ca-store.crt" -noout -modulus | md5sum | cut -c1-8) earlier=$(openssl x509 -in "$OUT/ca.crt" -noout -modulus | md5sum | cut -c1-8)"
+caname=$(openssl x509 -in "$OUT/ca-store.crt" -noout -subject_hash_old)
+# A leaf for localhost signed by that same Tracap CA, served from the host and reached over adb reverse.
 openssl req -new -newkey rsa:2048 -nodes -keyout "$OUT/leaf.key" -subj "/CN=localhost" -out "$OUT/leaf.csr" 2> /dev/null
-openssl x509 -req -in "$OUT/leaf.csr" -CA "$OUT/ca.crt" -CAkey "$OUT/ca-key.pem" -CAcreateserial -days 2 \
+openssl x509 -req -in "$OUT/leaf.csr" -CA "$OUT/ca-store.crt" -CAkey "$OUT/ca-full.pem" -CAcreateserial -days 2 \
   -extfile <(printf 'subjectAltName=DNS:localhost') -out "$OUT/leaf.crt" 2> /dev/null
-cat "$OUT/leaf.crt" "$OUT/ca.crt" "$OUT/leaf.key" > "$OUT/server.pem"
+cat "$OUT/leaf.crt" "$OUT/ca-store.crt" "$OUT/leaf.key" > "$OUT/server.pem"
 SYSPORT=8081
 python3 "$(dirname "$0")/tls-echo-server.py" "$OUT/server.pem" $SYSPORT > /dev/null 2>&1 &
 tlssrv=$!
@@ -199,7 +203,7 @@ if [ "$SDK" -ge 34 ]; then target=/apex/com.android.conscrypt/cacerts; else targ
 # Mount over /system always, and the Conscrypt APEX too on 14+ (it is what apps read there).
 paths=/system/etc/security/cacerts
 [ "$SDK" -ge 34 ] && paths="$paths /apex/com.android.conscrypt/cacerts"
-adb push "$OUT/ca.crt" "/data/local/tmp/$caname" > /dev/null
+adb push "$OUT/ca-store.crt" "/data/local/tmp/$caname" > /dev/null
 adb logcat -c
 # Build a merged trust store (existing system CAs + Tracap) labelled system_file, then bind it over
 # each store path in the global namespace and every zygote namespace, so apps forked afterwards see it.
