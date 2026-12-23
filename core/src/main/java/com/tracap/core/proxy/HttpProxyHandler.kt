@@ -118,19 +118,25 @@ class HttpProxyHandler(
         val secure = tls.serverSocketFor(target.host, client)
         try {
             secure.startHandshake()
-        } catch (_: SocketTimeoutException) {
-            return
         } catch (e: IOException) {
-            // Usually a TLS alert, but some clients just drop the connection.
-            if (isTlsFailure(e)) policy.onRejected(target.app, target.host)
-            else if (!policy.onUnused(target.app, target.host, heldMs = 0)) return
-            reportRejected(target, e)
+            onNoRequest(target, e, heldMs = 0)
             return
         }
         serveHttp(secure, target, secure = true)
     }
 
-    private suspend fun reportRejected(target: Target, cause: Exception? = null) = sink.report(
+    /**
+     * A decrypted connection ended before any request. Clients that refuse our certificate may
+     * send a TLS alert, close politely, or just drop the connection.
+     */
+    private suspend fun onNoRequest(target: Target, cause: IOException?, heldMs: Long) {
+        if (cause is SocketTimeoutException) return
+        if (cause != null && isTlsFailure(cause)) policy.onRejected(target.app, target.host)
+        else if (!policy.onUnused(target.app, target.host, heldMs)) return
+        reportRejected(target, cause)
+    }
+
+    private suspend fun reportRejected(target: Target, cause: IOException?) = sink.report(
         entry(target, "https", "CONNECT", "", Protocol.TCP).copy(
             state = TrafficState.FAILED,
             statusMessage = "App rejected the Tracap certificate; its traffic will pass through undecrypted" +
@@ -149,19 +155,16 @@ class HttpProxyHandler(
         try {
             while (true) {
                 client.soTimeout = IDLE_TIMEOUT_MS
+                var failure: IOException? = null
                 val head = next ?: try {
                     HttpWire.readHead(input)
                 } catch (e: IOException) {
-                    if (served == 0 && secure && isTlsFailure(e)) {
-                        policy.onRejected(target.app, target.host)
-                        reportRejected(target, e)
-                    }
-                    return
+                    failure = e
+                    null
                 }
                 next = null
                 if (head == null) {
-                    val heldMs = (System.nanoTime() - opened) / 1_000_000
-                    if (served == 0 && secure && policy.onUnused(target.app, target.host, heldMs)) reportRejected(target)
+                    if (served == 0 && secure) onNoRequest(target, failure, (System.nanoTime() - opened) / 1_000_000)
                     return
                 }
                 if (served++ == 0 && secure) policy.onDecrypted(target.app, target.host)

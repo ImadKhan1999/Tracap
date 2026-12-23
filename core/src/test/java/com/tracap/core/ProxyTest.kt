@@ -152,7 +152,7 @@ class ProxyTest(private val bundledTls: Boolean) {
     }
 
     /** Mirrors what the VPN engine does: everything the client writes is also shown to the flow. */
-    private fun tlsConnect(port: Int, host: String, trust: CertificateManager): SSLSocket {
+    private fun tlsRelay(port: Int): Int {
         val front = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).also { servers += it }
         thread(isDaemon = true) {
             runCatching {
@@ -176,7 +176,11 @@ class ProxyTest(private val bundledTls: Boolean) {
                 }
             }
         }
-        val socket = trusting(trust).socketFactory.createSocket("127.0.0.1", front.localPort) as SSLSocket
+        return front.localPort
+    }
+
+    private fun tlsConnect(port: Int, host: String, trust: CertificateManager): SSLSocket {
+        val socket = trusting(trust).socketFactory.createSocket("127.0.0.1", tlsRelay(port)) as SSLSocket
         socket.soTimeout = 10_000
         socket.sslParameters = socket.sslParameters.apply { serverNames = listOf(SNIHostName(host)) }
         return socket
@@ -256,6 +260,19 @@ class ProxyTest(private val bundledTls: Boolean) {
         assertEquals(TrafficState.FAILED, next().state)
         val client = tlsConnect(port, "okhttp.test", serverCa)
         client.outputStream.write("GET / HTTP/1.1\r\nHost: okhttp.test\r\n\r\n".toByteArray())
+        assertTrue(readMessage(client.inputStream)!!.endsWith("direct"))
+    }
+
+    @Test fun `a client that drops the connection after the handshake is passed through next time`() {
+        val port = server("abrupt.test", ok("direct"))
+        val raw = tlsRelay(port)
+        val plain = Socket("127.0.0.1", raw)
+        val first = trusting(appCa).socketFactory.createSocket(plain, "abrupt.test", port, true) as SSLSocket
+        first.startHandshake()
+        plain.close()
+        assertEquals(TrafficState.FAILED, next().state)
+        val client = tlsConnect(port, "abrupt.test", serverCa)
+        client.outputStream.write("GET / HTTP/1.1\r\nHost: abrupt.test\r\n\r\n".toByteArray())
         assertTrue(readMessage(client.inputStream)!!.endsWith("direct"))
     }
 
