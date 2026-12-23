@@ -30,7 +30,15 @@ class RootManager(
 ) {
     val systemCaInstaller = SystemCaInstaller(shell, log, certManager)
     val iptablesCapture = IptablesCapture(shell, log)
-    val certPinningBypass = CertPinningBypass(shell, log)
+    val certPinningBypass = CertPinningBypass(
+        shell, log,
+        unpinningScript = {
+            runCatching {
+                context.assets.open("tracap/unpinning.js").bufferedReader().use { it.readText() }
+            }.getOrNull()
+        },
+        stageDir = { File(context.cacheDir, "tracap-pinning") },
+    )
 
     private val _status = MutableStateFlow(RootDetector.RootStatus(false, false, false, false))
     val status: StateFlow<RootDetector.RootStatus> = _status

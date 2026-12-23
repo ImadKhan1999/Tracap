@@ -49,7 +49,7 @@ fun RootToolsScreen(navController: NavHostController, viewModel: RootToolsViewMo
     val message by viewModel.message.collectAsStateWithLifecycle()
 
     var targetPackage by remember { mutableStateOf("") }
-    var backend by remember { mutableStateOf(CertPinningBypass.Backend.BUILTIN_TRUSTMANAGER) }
+    var backend by remember { mutableStateOf(CertPinningBypass.Backend.SYSTEM_TRUST) }
 
     Scaffold(
         topBar = {
