@@ -132,7 +132,9 @@ grep -q "CONNECT https://www.wikipedia.org .*Not decrypted" "$OUT/captured-2.txt
 tap "Traffic"
 sleep 2
 adb exec-out screencap -p > "$OUT/traffic.png"
-tap "example.com"
+tap "Search host"
+adb shell input text example.com
+tap '200"'
 sleep 2
 adb exec-out screencap -p > "$OUT/detail.png"
 adb shell input keyevent BACK
@@ -171,5 +173,9 @@ rm "$OUT/update.apk"
 
 adb logcat -d > "$OUT/logcat.txt"
 if grep -E "FATAL EXCEPTION" -A 12 "$OUT/logcat.txt" | grep -q "$PKG"; then fail "the app crashed"; fi
-for f in home traffic settings update installer; do echo "PNG $f"; base64 -w 4000 "$OUT/$f.png"; echo ENDPNG; done # DIAG
+if [ "$SDK" = 34 ] || [ "$SDK" = 37 ]; then # DIAG
+adb shell am force-stop $PKG; adb shell am start -n $PKG/.MainActivity # DIAG
+for i in 1 2 3 4 5 6; do adb exec-out screencap -p > "$OUT/splash$i.png"; done # DIAG
+sleep 2; tap Settings; sleep 1; adb shell input swipe 160 500 160 50 200; adb shell input swipe 160 500 160 50 200; adb shell input swipe 160 500 160 50 200; sleep 1; adb exec-out screencap -p > "$OUT/about.png" # DIAG
+for f in home traffic detail settings update installer about splash1 splash2 splash3 splash4 splash5 splash6; do echo "PNG $f"; base64 -w 4000 "$OUT/$f.png"; echo ENDPNG; done; fi # DIAG
 echo "PASS"
