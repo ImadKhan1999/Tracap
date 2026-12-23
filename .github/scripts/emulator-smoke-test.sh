@@ -219,6 +219,10 @@ echo "--- diag: app pid=$apid cert-in-app-ns=$(adb shell "nsenter --mount=/proc/
 # Decisive: can the app's OWN uid/SELinux domain read the CA file through the mount?
 echo "--- diag: app can read cert: $(adb shell "run-as $PKG cat $target/$caname > /dev/null 2>&1 && echo yes || echo no" | tr -d '\r')"
 echo "--- diag: file ctx $(adb shell "ls -Z $target/$caname 2>/dev/null" | tr -d '\r')"
+adb logcat -c
+adb shell am broadcast -a com.tracap.app.debug.TRUST_DUMP -n $PKG/.debug.DebugReceiver > /dev/null
+for _ in $(seq 8); do d=$(adb logcat -d -s TracapDebug 2> /dev/null | grep -o 'TRACAP_TRUSTDUMP.*' | tail -1); [ -n "$d" ] && break; sleep 1; done
+echo "--- diag: $d"
 after=$(probe_running)
 adb logcat -d 2> /dev/null | grep -iE "avc: .*denied.*(cacert|$caname)|denied.*tracap" | tr -d '\r' | sed 's/^/--- diag avc: /' | head -6 || true
 echo "default trust after install: $after"

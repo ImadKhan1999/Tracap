@@ -5,40 +5,66 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import java.net.URL
+import java.security.KeyStore
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 
 /**
  * Debug-only test hooks the CI emulator test drives with `am broadcast`. This class lives in the
  * debug source set only, so it is never part of a release build.
  *
  * HTTPS_CHECK opens an HttpsURLConnection to the given URL using the platform default trust
- * (the system CA store), and logs the outcome. The CI test uses it to prove that installing the
- * Tracap CA into the system store makes an ordinary app — one that trusts only the system store,
- * not user-installed certificates — accept a Tracap-signed certificate.
+ * (the system CA store), and logs the outcome. TRUST_DUMP logs how many anchors the default
+ * system X509TrustManager reports and whether the Tracap CA is among them. Together they let the
+ * CI test prove that installing the Tracap CA into the system store makes an ordinary app — one
+ * trusting only the system store, not user-installed certificates — accept a Tracap-signed cert.
  */
 class DebugReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_HTTPS_CHECK) return
-        val url = intent.getStringExtra("url") ?: return
         val pending = goAsync()
         Thread {
             try {
-                val connection = URL(url).openConnection() as HttpsURLConnection
-                connection.connectTimeout = 8_000
-                connection.readTimeout = 8_000
-                Log.i(TAG, "$MARKER result=${connection.responseCode}")
-                connection.disconnect()
-            } catch (e: Exception) {
-                Log.i(TAG, "$MARKER error=${e.javaClass.simpleName}:${e.message}")
+                when (intent.action) {
+                    ACTION_HTTPS_CHECK -> httpsCheck(intent.getStringExtra("url"))
+                    ACTION_TRUST_DUMP -> trustDump()
+                }
             } finally {
                 pending.finish()
             }
         }.start()
     }
 
+    private fun httpsCheck(url: String?) {
+        if (url == null) return
+        try {
+            val connection = URL(url).openConnection() as HttpsURLConnection
+            connection.connectTimeout = 8_000
+            connection.readTimeout = 8_000
+            Log.i(TAG, "$MARKER result=${connection.responseCode}")
+            connection.disconnect()
+        } catch (e: Exception) {
+            Log.i(TAG, "$MARKER error=${e.javaClass.simpleName}:${e.message}")
+        }
+    }
+
+    private fun trustDump() {
+        try {
+            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            factory.init(null as KeyStore?)
+            val trustManager = factory.trustManagers.filterIsInstance<X509TrustManager>().first()
+            val issuers = trustManager.acceptedIssuers
+            val tracap = issuers.any { it.subjectX500Principal.name.contains("Tracap") }
+            Log.i(TAG, "TRACAP_TRUSTDUMP count=${issuers.size} tracap=$tracap")
+        } catch (e: Exception) {
+            Log.i(TAG, "TRACAP_TRUSTDUMP error=${e.javaClass.simpleName}:${e.message}")
+        }
+    }
+
     companion object {
         private const val TAG = "TracapDebug"
         private const val MARKER = "TRACAP_SYSTRUST"
         private const val ACTION_HTTPS_CHECK = "com.tracap.app.debug.HTTPS_CHECK"
+        private const val ACTION_TRUST_DUMP = "com.tracap.app.debug.TRUST_DUMP"
     }
 }
