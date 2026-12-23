@@ -78,6 +78,7 @@ captured() {
 
 adb root > /dev/null
 adb wait-for-device
+SDK=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 adb install -r "$APK"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2> /dev/null || true
 adb shell appops set $PKG ACTIVATE_VPN allow
@@ -110,7 +111,9 @@ adb shell am force-stop $PKG
 adb shell am start -W -n $PKG/.MainActivity
 tap "Start capture"
 wait_for_vpn
-fetch https://example.com/ --cacert "$OUT/ca.crt"
+# Android 7's own TLS library cannot parse the newest TLS 1.3 hellos, so use one of its era there.
+[ "$SDK" -lt 29 ] && tls=(--tls-max 1.2) || tls=()
+fetch https://example.com/ --cacert "$OUT/ca.crt" "${tls[@]}"
 # This client does not trust the CA: its first request may fail, but retries must pass through.
 fetch https://www.wikipedia.org/
 captured | tee "$OUT/captured-2.txt"

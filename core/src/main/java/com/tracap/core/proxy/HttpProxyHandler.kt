@@ -118,19 +118,20 @@ class HttpProxyHandler(
             secure.startHandshake()
         } catch (e: SSLException) {
             policy.onRejected(target.app, target.host)
-            sink.report(
-                entry(target, "https", "CONNECT", "", Protocol.TCP).copy(
-                    state = TrafficState.FAILED,
-                    statusMessage = "App rejected the Tracap certificate; its traffic will pass through undecrypted",
-                ),
-            )
+            reportRejected(target)
             return
         } catch (_: IOException) {
-            policy.onUnused(target.app, target.host)
             return
         }
         serveHttp(secure, target, secure = true)
     }
+
+    private suspend fun reportRejected(target: Target) = sink.report(
+        entry(target, "https", "CONNECT", "", Protocol.TCP).copy(
+            state = TrafficState.FAILED,
+            statusMessage = "App rejected the Tracap certificate; its traffic will pass through undecrypted",
+        ),
+    )
 
     /** Serves HTTP/1.1 requests on one client connection until either side is done. */
     private suspend fun serveHttp(client: Socket, target: Target, secure: Boolean, firstHead: HttpHead? = null) {
@@ -139,18 +140,23 @@ class HttpProxyHandler(
         var upstream: Upstream? = null
         var next = firstHead
         var served = 0
+        val opened = System.nanoTime()
         try {
             while (true) {
                 client.soTimeout = IDLE_TIMEOUT_MS
                 val head = next ?: try {
                     HttpWire.readHead(input)
                 } catch (e: IOException) {
-                    if (served == 0 && secure && e is SSLException) policy.onRejected(target.app, target.host)
+                    if (served == 0 && secure && e is SSLException) {
+                        policy.onRejected(target.app, target.host)
+                        reportRejected(target)
+                    }
                     return
                 }
                 next = null
                 if (head == null) {
-                    if (served == 0 && secure) policy.onUnused(target.app, target.host)
+                    val heldMs = (System.nanoTime() - opened) / 1_000_000
+                    if (served == 0 && secure && policy.onUnused(target.app, target.host, heldMs)) reportRejected(target)
                     return
                 }
                 if (served++ == 0 && secure) policy.onDecrypted(target.app, target.host)

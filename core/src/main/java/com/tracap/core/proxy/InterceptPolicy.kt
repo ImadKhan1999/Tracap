@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap
 class InterceptPolicy(private val decryptEnabled: () -> Boolean) {
 
     private val passthrough = ConcurrentHashMap.newKeySet<String>()
-    private val unused = ConcurrentHashMap<String, Int>()
+    private val decrypted = ConcurrentHashMap.newKeySet<String>()
 
     fun shouldDecrypt(app: String?, host: String): Boolean =
         decryptEnabled() && key(app, host) !in passthrough
@@ -19,19 +19,20 @@ class InterceptPolicy(private val decryptEnabled: () -> Boolean) {
     fun onRejected(app: String?, host: String) { passthrough.add(key(app, host)) }
 
     /**
-     * The client went away without sending a request. Pinned apps do this right after the
-     * handshake, but so do browsers with speculative connections, so allow a few.
+     * The client closed the connection after [heldMs] without sending a request. Apps that check
+     * certificates themselves do this right after the handshake, while speculative connections
+     * are kept open for a while. Returns true if this counts as a rejection.
      */
-    fun onUnused(app: String?, host: String) {
+    fun onUnused(app: String?, host: String, heldMs: Long): Boolean {
         val k = key(app, host)
-        val count = (unused[k] ?: 0) + 1
-        unused[k] = count
-        if (count >= MAX_UNUSED) passthrough.add(k)
+        if (heldMs > QUICK_CLOSE_MS || k in decrypted) return false
+        passthrough.add(k)
+        return true
     }
 
-    fun onDecrypted(app: String?, host: String) { unused[key(app, host)] = -100 }
+    fun onDecrypted(app: String?, host: String) { decrypted.add(key(app, host)) }
 
     private fun key(app: String?, host: String) = "${app.orEmpty()}|$host"
 
-    private companion object { const val MAX_UNUSED = 3 }
+    private companion object { const val QUICK_CLOSE_MS = 1_000L }
 }

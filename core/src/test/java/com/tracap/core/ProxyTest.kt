@@ -240,6 +240,15 @@ class ProxyTest {
         assertEquals("pinned.test", entry.host)
     }
 
+    @Test fun `a client that hangs up right after the handshake is passed through next time`() {
+        val port = server("okhttp.test", ok("direct"))
+        tlsConnect(port, "okhttp.test", appCa).apply { startHandshake(); close() }
+        assertEquals(TrafficState.FAILED, next().state)
+        val client = tlsConnect(port, "okhttp.test", serverCa)
+        client.outputStream.write("GET / HTTP/1.1\r\nHost: okhttp.test\r\n\r\n".toByteArray())
+        assertTrue(readMessage(client.inputStream)!!.endsWith("direct"))
+    }
+
     @Test fun `an upstream certificate for another host is refused`() {
         val port = server("other.test", ok("evil"))
         val client = tlsConnect(port, "bank.test", appCa)
